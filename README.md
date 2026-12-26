@@ -107,3 +107,25 @@ gh variable set RENOVATE_ENABLED -R Soli0222/repo-baseline --body true
 ```
 
 旧 workflow の削除前に始まった run は、削除をマージしても止まらない。切り替え時は既存 run の終了を待つか、明示的にキャンセルしてから apply する。
+
+## release の集中管理
+
+release App の `RELEASE_CLIENT_ID` / `RELEASE_PRIVATE_KEY` をこのリポジトリだけに登録する。権限は Contents / Issues / Pull requests の write、Checks / Commit statuses の read。App は所有リポジトリ全体にインストールする。
+
+- `release-prs.yaml`: 毎日 04:11 UTC に release PR だけを作成・更新する。release 自体は作らない。`release-please-config.json` のある管理対象を選び、既定ブランチを API から取得する。summaly の `psr` / `psr-node` に対応する。
+- `release-merge.yaml`: 日曜 07:00 JST に週次マージする。release-please のブランチ、`autorelease: pending`、非 draft、新 release App または移行前の `pke-renovate` bot 作成という条件をすべて要求する。複数候補ならエラー。check が1つ以上あり、すべて完了して SUCCESS / NEUTRAL / SKIPPED、merge state が CLEAN の場合だけ、検証した head SHA を指定して squash merge する。
+- 両 workflow は共通 concurrency group を使う。手動実行の既定は `scope=pilot`（emoji-renderer）、`mode=dry-run`。定期実行は `RELEASE_ENABLED=true` のときだけ有効。
+- apply 時は旧 weekly-release、App 鍵の参照、PR 作成が有効な release-please action、v1 release-pipeline が残る対象への書き込みを拒否する。他の対象は処理を続け、最後にエラーを返す。
+- 各アプリは shared-workflows v2 と GITHUB_TOKEN で release を作成し、同じ run の後続 job で公開する。CLI もタグイベントには依存せず `needs` で公開をつなぐ。
+- 移行時は旧 run の終了を確認してから apply する。全対象での動作確認が済むまで `RELEASE_ENABLED` は未設定または false のままにする。
+
+```bash
+gh workflow run release-prs.yaml -R Soli0222/repo-baseline -f scope=pilot -f mode=dry-run
+# pilot の呼び出し側移行後に実行
+gh workflow run release-prs.yaml -R Soli0222/repo-baseline -f scope=pilot -f mode=apply
+gh workflow run release-merge.yaml -R Soli0222/repo-baseline -f scope=pilot -f mode=dry-run
+# CI と対象を確認してから
+gh workflow run release-merge.yaml -R Soli0222/repo-baseline -f scope=pilot -f mode=apply
+```
+
+ローカル検証は Python テストに加えて `npm ci --ignore-scripts && npm test` を実行する。fork プラグインは summaly の既存実装と回帰テストを引き継いでいる。
