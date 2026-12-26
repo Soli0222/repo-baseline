@@ -229,6 +229,10 @@ class CLITests(unittest.TestCase):
                                 for rule in payload["rules"]:
                                     if rule["type"] == "required_status_checks":
                                         rule["parameters"]["required_status_checks"].reverse()
+                                    elif rule["type"] == "pull_request":
+                                        rule["parameters"].setdefault("required_reviewers", [])
+                                        rule["parameters"].setdefault(
+                                            "require_extra_approval_for_unattributed_changes", True)
                     elif self.path.endswith("/topics"):
                         if method == "PUT" and not test.ignore_updates:
                             test.stale_payload = {"names": list(repo["topics"])}

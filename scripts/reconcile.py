@@ -256,7 +256,10 @@ def ruleset_state(ruleset):
     for rule in ruleset["rules"]:
         kind = rule["type"]
         parameters = dict(rule.get("parameters") or {})
-        if kind == "required_status_checks":
+        if kind == "pull_request":
+            parameters.setdefault("required_reviewers", [])
+            parameters.setdefault("require_extra_approval_for_unattributed_changes", True)
+        elif kind == "required_status_checks":
             parameters.setdefault("do_not_enforce_on_create", False)
             parameters["required_status_checks"] = sorted(
                 parameters["required_status_checks"], key=lambda check: check["context"])
