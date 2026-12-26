@@ -156,6 +156,8 @@ class CLITests(unittest.TestCase):
         self.changed_target = None
         self.page_size = 100
         self.use_user_token = False
+        self.stale_reads = 0
+        self.stale_payload = None
         test = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -196,10 +198,12 @@ class CLITests(unittest.TestCase):
                         status, payload = 403, {"message": "not printed"}
                     elif self.path.endswith("/topics"):
                         if method == "PUT" and not test.ignore_updates:
+                            test.stale_payload = {"names": list(repo["topics"])}
                             repo["topics"] = body["names"]
                         payload = {"names": repo["topics"]}
                     else:
                         if method == "PATCH" and not test.ignore_updates:
+                            test.stale_payload = copy.deepcopy(repo)
                             for key, value in body.items():
                                 if isinstance(value, dict):
                                     repo.setdefault(key, {}).update(value)
@@ -208,6 +212,9 @@ class CLITests(unittest.TestCase):
                         payload = copy.deepcopy(repo)
                         if test.changed_target:
                             payload.update(test.changed_target)
+                    if method == "GET" and test.stale_payload is not None and test.stale_reads:
+                        payload = test.stale_payload
+                        test.stale_reads -= 1
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 for key, value in headers.items():
@@ -264,6 +271,15 @@ class CLITests(unittest.TestCase):
         result = self.cli("--apply")
         self.assertEqual(result.returncode, 1)
         self.assertIn("error: differences remain", result.stdout)
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_apply_tolerates_stale_read_without_repeating_patch(self):
+        self.repos[0]["allow_merge_commit"] = True
+        self.stale_reads = 1
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("verified", result.stdout)
+        self.assertEqual(len(self.writes()), 1)
 
     def test_private_and_override_apply(self):
         self.repos = [
@@ -350,6 +366,14 @@ class CLITests(unittest.TestCase):
         result = self.cli("--apply", script="migrate_topics.py")
         self.assertEqual(result.returncode, 1)
         self.assertIn("error: topics differ", result.stdout)
+
+    def test_topic_migration_tolerates_stale_read(self):
+        self.repos = [repository(topics=["renovate"])]
+        self.stale_reads = 1
+        result = self.cli("--apply", script="migrate_topics.py")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("verified", result.stdout)
+        self.assertEqual(len(self.writes()), 1)
 
 
 if __name__ == "__main__":

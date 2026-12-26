@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -190,6 +191,17 @@ def write_report(lines):
             handle.write(report + "\n")
 
 
+def verify_update(github, path, matches):
+    # Repository GET can briefly return pre-PATCH data. Retry reads, never writes.
+    for delay in (0, 1, 2, 4):
+        if delay:
+            time.sleep(delay)
+        actual, _ = github.request("GET", path)
+        if matches(actual):
+            return True
+    return False
+
+
 def show(value):
     return "?" if value is UNKNOWN else json.dumps(value)
 
@@ -236,10 +248,10 @@ def main(argv=None):
             result = "planned"
             if args.apply:
                 github.request("PATCH", f"/repos/{config['owner']}/{name}", patch_body(changes))
-                actual, _ = github.request("GET", f"/repos/{config['owner']}/{name}")
-                remaining = diff(config, actual)
-                result = "verified" if not remaining else "error: differences remain"
-                failures += bool(remaining)
+                verified = verify_update(github, f"/repos/{config['owner']}/{name}",
+                                         lambda actual: not diff(config, actual))
+                result = "verified" if verified else "error: differences remain"
+                failures += not verified
             for field, current, wanted in changes:
                 lines.append(f"| {name} | {field} | {show(current)} | {show(wanted)} | {result} |")
         except urllib.error.HTTPError as error:

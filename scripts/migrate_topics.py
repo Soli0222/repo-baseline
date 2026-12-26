@@ -5,7 +5,7 @@ import os
 import sys
 import urllib.error
 
-from reconcile import ConfigError, GitHub, load_config, owned_repositories, write_report
+from reconcile import ConfigError, GitHub, load_config, owned_repositories, verify_update, write_report
 
 
 def migrated(topics, target):
@@ -43,8 +43,9 @@ def main(argv=None):
             result = "planned"
             if args.apply:
                 github.request("PUT", path + "/topics", {"names": after})
-                actual, _ = github.request("GET", path + "/topics")
-                result = "verified" if set(actual["names"]) == set(after) else "error: topics differ"
+                verified = verify_update(github, path + "/topics",
+                                         lambda actual: set(actual["names"]) == set(after))
+                result = "verified" if verified else "error: topics differ"
                 errors += result != "verified"
             lines.append(f"| {name} | {', '.join(before)} | {', '.join(after)} | {result} |")
         except urllib.error.HTTPError as error:
