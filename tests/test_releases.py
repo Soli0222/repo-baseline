@@ -78,6 +78,25 @@ class ReleasesTest(unittest.TestCase):
             self.assertIn("would merge", releases.merge("owner/app", "main", "release-app", False))
             run.assert_not_called()
 
+    def test_unknown_merge_state_retries_reads_only(self):
+        unknown = {**VIEW, "mergeStateStatus": "UNKNOWN"}
+        with patch.object(releases, "gh_json", side_effect=[[PR], unknown, unknown, VIEW]) as read, \
+             patch.object(releases.subprocess, "run") as run, \
+             patch.object(releases.time, "sleep") as sleep:
+            self.assertIn("merged", releases.merge("owner/app", "main", "release-app", True))
+            self.assertEqual(read.call_count, 4)
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
+            run.assert_called_once()
+            self.assertIn("abc123", run.call_args.args[0])
+
+    def test_persistent_unknown_state_leaves_open(self):
+        unknown = {**VIEW, "mergeStateStatus": "UNKNOWN"}
+        with patch.object(releases, "gh_json", side_effect=[[PR], unknown, unknown, unknown, unknown]), \
+             patch.object(releases.subprocess, "run") as run, \
+             patch.object(releases.time, "sleep"):
+            self.assertIn("left open", releases.merge("owner/app", "main", "release-app", True))
+            run.assert_not_called()
+
     def test_multiple_candidates_refused(self):
         with patch.object(releases, "gh_json", return_value=[PR, {**PR, "number": 43}]):
             with self.assertRaisesRegex(releases.ConfigError, "multiple"):

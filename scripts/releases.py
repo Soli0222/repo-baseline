@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 
@@ -94,8 +95,14 @@ def merge(repository, branch, app, apply):
     if not candidates:
         return "no pending release PR"
     number = str(candidates[0]["number"])
-    view = gh_json("pr", "view", number, "--repo", repository,
-                   "--json", "headRefOid,statusCheckRollup,mergeStateStatus")
+    # GitHub starts mergeability calculation on the first query after a base update.
+    for delay in (0, 1, 2, 4):
+        if delay:
+            time.sleep(delay)
+        view = gh_json("pr", "view", number, "--repo", repository,
+                       "--json", "headRefOid,statusCheckRollup,mergeStateStatus")
+        if view.get("mergeStateStatus") != "UNKNOWN":
+            break
     reason = not_ready(view)
     if reason:
         return f"#{number}: left open ({reason})"

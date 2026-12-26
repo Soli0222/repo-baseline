@@ -114,6 +114,7 @@ release App の `RELEASE_CLIENT_ID` / `RELEASE_PRIVATE_KEY` をこのリポジ�
 
 - `release-prs.yaml`: 毎日 04:11 UTC に release PR だけを作成・更新する。release 自体は作らない。`release-please-config.json` のある管理対象を選び、既定ブランチを API から取得する。summaly の `psr` / `psr-node` に対応する。
 - `release-merge.yaml`: 日曜 07:00 JST に週次マージする。release-please のブランチ、`autorelease: pending`、非 draft、新 release App または移行前の `pke-renovate` bot 作成という条件をすべて要求する。複数候補ならエラー。check が1つ以上あり、すべて完了して SUCCESS / NEUTRAL / SKIPPED、merge state が CLEAN の場合だけ、検証した head SHA を指定して squash merge する。
+- GitHub が merge state を計算中（UNKNOWN）のときだけ、読み取りを最大4回、待機時間合計7秒で再試行する。最後に取得したSHAとchecksで判定し、UNKNOWNのままならマージしない。書き込みは再試行しない。
 - 両 workflow は共通 concurrency group を使う。手動実行の既定は `scope=pilot`（emoji-renderer）、`mode=dry-run`。定期実行は `RELEASE_ENABLED=true` のときだけ有効。
 - apply 時は旧 weekly-release、App 鍵の参照、PR 作成が有効な release-please action、v1 release-pipeline が残る対象への書き込みを拒否する。他の対象は処理を続け、最後にエラーを返す。
 - 各アプリは shared-workflows v2 と GITHUB_TOKEN で release を作成し、同じ run の後続 job で公開する。CLI もタグイベントには依存せず `needs` で公開をつなぐ。
