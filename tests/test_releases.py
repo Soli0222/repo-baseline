@@ -1,0 +1,148 @@
+import base64
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+import urllib.error
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import releases
+
+PR = {
+    "number": 42, "headRefName": "release-please--branches--main--components--app",
+    "isDraft": False, "author": {"login": "release-app[bot]", "is_bot": True},
+}
+VIEW = {
+    "headRefOid": "abc123", "mergeStateStatus": "CLEAN",
+    "statusCheckRollup": [{"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+}
+
+
+class Fake:
+    def __init__(self, workflows):
+        self.workflows = workflows
+
+    def request(self, method, path):
+        if "/.github/workflows?" in path:
+            return [{"name": name, "path": f".github/workflows/{name}"} for name in self.workflows], {}
+        name = path.split("/")[-1].split("?")[0]
+        return {"content": base64.b64encode(self.workflows[name].encode()).decode()}, {}
+
+
+class ReleasesTest(unittest.TestCase):
+    def test_candidate_branch_and_authors(self):
+        for branch in ("main", "master", "feature/release"):
+            for suffix in ("", "--components--app"):
+                for author in ("release-app[bot]", "app/release-app", "pke-renovate[bot]"):
+                    pr = deepcopy(PR)
+                    pr["headRefName"] = f"release-please--branches--{branch}{suffix}"
+                    pr["author"]["login"] = author
+                    self.assertTrue(releases.candidate(pr, branch, "release-app"))
+
+    def test_unrelated_draft_and_human_are_not_candidates(self):
+        for change in (
+            {"isDraft": True},
+            {"headRefName": "release-please--branches--main-other"},
+            {"headRefName": "release-please--branches--master"},
+            {"author": {"login": "release-app", "is_bot": False}},
+            {"author": {"login": "other[bot]", "is_bot": True}},
+        ):
+            self.assertFalse(releases.candidate({**PR, **change}, "main", "release-app"))
+
+    def test_checks_gate(self):
+        self.assertIsNone(releases.not_ready(VIEW))
+        for conclusion in ("SUCCESS", "NEUTRAL", "SKIPPED"):
+            view = {**VIEW, "statusCheckRollup": [{"status": "COMPLETED", "conclusion": conclusion}]}
+            self.assertIsNone(releases.not_ready(view))
+        for checks in (None, [], [{"status": "QUEUED", "conclusion": ""}],
+                       [{"status": "IN_PROGRESS", "conclusion": "SUCCESS"}],
+                       [{"status": "COMPLETED", "conclusion": "FAILURE"}],
+                       [{"state": "PENDING"}], [{"state": "ERROR"}]):
+            self.assertIsNotNone(releases.not_ready({**VIEW, "statusCheckRollup": checks}))
+        self.assertIsNone(releases.not_ready({**VIEW, "statusCheckRollup": [{"state": "SUCCESS"}]}))
+        for state in ("BEHIND", "DIRTY", "BLOCKED", "UNKNOWN"):
+            self.assertIsNotNone(releases.not_ready({**VIEW, "mergeStateStatus": state}))
+
+    def test_merge_matches_validated_sha(self):
+        with patch.object(releases, "gh_json", side_effect=[[PR], VIEW]), patch.object(releases.subprocess, "run") as run:
+            self.assertEqual(releases.merge("owner/app", "main", "release-app", True), "#42: merged")
+            self.assertEqual(run.call_args.args[0], [
+                "gh", "pr", "merge", "42", "--repo", "owner/app", "--squash", "--match-head-commit", "abc123"])
+
+    def test_dry_run_never_merges(self):
+        with patch.object(releases, "gh_json", side_effect=[[PR], VIEW]), patch.object(releases.subprocess, "run") as run:
+            self.assertIn("would merge", releases.merge("owner/app", "main", "release-app", False))
+            run.assert_not_called()
+
+    def test_multiple_candidates_refused(self):
+        with patch.object(releases, "gh_json", return_value=[PR, {**PR, "number": 43}]):
+            with self.assertRaisesRegex(releases.ConfigError, "multiple"):
+                releases.merge("owner/app", "main", "release-app", True)
+
+    def test_no_candidates_and_unready_leave_open(self):
+        with patch.object(releases, "gh_json", return_value=[]):
+            self.assertIn("no pending", releases.merge("owner/app", "main", "release-app", True))
+        with patch.object(releases, "gh_json", side_effect=[[PR], {**VIEW, "statusCheckRollup": []}]), patch.object(releases.subprocess, "run") as run:
+            self.assertIn("left open", releases.merge("owner/app", "main", "release-app", True))
+            run.assert_not_called()
+
+    def test_cutover_blocks_old_workflows(self):
+        for name, text in (
+            ("weekly-release.yaml", "jobs: {}"),
+            ("release.yml", "jobs:\n  release:\n    uses: Soli0222/shared-workflows/.github/workflows/release-pipeline.yaml@v1.4.0"),
+            ("release.yaml", "jobs:\n  release:\n    steps:\n      - uses: googleapis/release-please-action@v5.0.4"),
+            ("other.yaml", "jobs: {}\n# RENOVATE_PRIVATE_KEY"),
+        ):
+            with self.subTest(name=name, text=text):
+                self.assertEqual(releases.cutover_blockers(Fake({name: text}), "/repos/owner/app", "main"), [name])
+
+    def test_cutover_accepts_v2_and_release_only_action(self):
+        workflows = {
+            "release.yaml": "jobs:\n  release:\n    uses: Soli0222/shared-workflows/.github/workflows/release-pipeline.yaml@v2.0.0",
+            "cli.yml": "jobs:\n  release:\n    steps:\n      - uses: googleapis/release-please-action@v5.0.4\n        with:\n          skip-github-pull-request: true",
+            "ci.yaml": "jobs: {}",
+            "README.md": "anything",
+        }
+        self.assertEqual(releases.cutover_blockers(Fake(workflows), "/repos/owner/app", "main"), [])
+
+    def test_content_only_ignores_404(self):
+        for code in (404, 403):
+            with patch.object(Fake, "request", side_effect=urllib.error.HTTPError("url", code, "", {}, None)):
+                if code == 404:
+                    self.assertIsNone(releases.content(Fake({}), "/repos/o/r/contents/config", "feature/release"))
+                else:
+                    with self.assertRaises(urllib.error.HTTPError):
+                        releases.content(Fake({}), "/repos/o/r/contents/config", "main")
+
+    def test_main_uses_live_default_branch_and_skips_missing_config(self):
+        repo = {"name": "emoji-renderer", "owner": {"login": "Soli0222"},
+                "topics": ["repo-baseline"], "default_branch": "master"}
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "test"}), \
+             patch.object(releases, "target_repositories", return_value=[repo]), \
+             patch.object(releases.GitHub, "request", return_value=(repo, {})), \
+             patch.object(releases, "content", return_value="{}"), \
+             patch.object(releases.subprocess, "run") as run, \
+             patch.object(releases, "write_report"):
+            self.assertEqual(releases.main(["prs"]), 0)
+            self.assertEqual(run.call_args.args[0][-4:], ["Soli0222", "emoji-renderer", "master", "dry-run"])
+
+    def test_main_apply_blocker_never_writes(self):
+        repo = {"name": "emoji-renderer", "owner": {"login": "Soli0222"},
+                "topics": ["repo-baseline"], "default_branch": "main"}
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "test"}), \
+             patch.object(releases, "target_repositories", return_value=[repo]), \
+             patch.object(releases.GitHub, "request", return_value=(repo, {})), \
+             patch.object(releases, "content", return_value="{}"), \
+             patch.object(releases, "cutover_blockers", return_value=["weekly-release.yaml"]), \
+             patch.object(releases.subprocess, "run") as run, \
+             patch.object(releases, "write_report"):
+            self.assertEqual(releases.main(["prs", "--apply"]), 1)
+            run.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
