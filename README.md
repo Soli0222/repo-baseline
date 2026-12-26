@@ -4,9 +4,13 @@
 
 ## 基準設定
 
-設定値は [`baseline.yaml`](baseline.yaml) を参照する。マージ方式、マージ後のブランチ削除、public リポジトリの secret scanning と push protection だけを管理する。`mk-stream` と `spotify-nowplaying` の scanning 無効設定は例外として維持する。
+設定値は [`baseline.yaml`](baseline.yaml) を参照する。マージ方式、マージ後のブランチ削除、public リポジトリの secret scanning と push protection、および下記の Ruleset を管理する。`mk-stream` と `spotify-nowplaying` の scanning 無効設定は例外として維持する。
 
-description、homepage、topics、visibility、`has_*`、default branch、ruleset、secrets は変更しない。管理から外す場合は `repo-baseline` topic を外す。設定値はそのまま残る。
+`required_checks` に明記した public リポジトリのうち、既定ブランチが `main` のものだけに `baseline-protect-main` を適用する。`main` への変更は PR と GitHub Actions の必須チェックを通し、squash merge のみを許可する。承認、ベースブランチへの追従、bypass は要求・許可しない。`main` の削除と force push も禁止する。別名の Ruleset に触れない。非 public、`master`、まだ常時チェックが揃わないリポジトリは、この Ruleset の適用対象にしない。
+
+`required_checks` を変更する場合は、全 PR で走る一意なチェック名をリポジトリの Actions で確認する。`paths` 付きの workflow や release 用 job を必須にしない。
+
+description、homepage、topics、visibility、`has_*`、default branch、secrets は変更しない。`repo-baseline` topic や `required_checks` の登録を外しても、以前に適用した設定や Ruleset は削除しない。
 
 ## 認証
 
@@ -25,7 +29,7 @@ workflow は `owner` を明示してインストール先全体のトークン�
 
 - 定期実行は Repository variable `RECONCILE_APPLY` が `true` のときだけ適用する。未設定または `false` なら dry-run。
 - 手動実行は `mode=dry-run`（既定）と `mode=apply` を選ぶ。定期実行の変数に関係なく、指定した mode に従う。
-- 差分のあるフィールドだけ PATCH する。適用後に GET し、古い値が返る場合は読み取りだけを最大 4 回（待機時間は計 7 秒）試す。差分が残れば失敗として扱い、書き込みは再試行しない。
+- 差分のある設定だけ PATCH し、管理する Ruleset がない場合は作成、異なる場合は更新する。適用後に GET し、古い値が返る場合は読み取りだけを最大 4 回（待機時間は計 7 秒）試す。差分が残れば失敗として扱い、書き込みは再試行しない。
 - 現在値が API に表示されない場合は `?` を表示する。`?` は実際のドリフトが確認できたという意味ではない。Administration 権限のある App で再確認する。
 - 途中のリポジトリで API エラーになっても残りを処理し、最終的に失敗を返す。途中まで適用された変更を自動では戻さない。
 - 一覧取得後に topic が外れた、archive された、所有者が変わった場合は、詳細取得時に検出してスキップする。
@@ -108,7 +112,7 @@ gh variable set RENOVATE_ENABLED -R Soli0222/repo-baseline --body true
 
 旧 workflow の削除前に始まった run は、削除をマージしても止まらない。切り替え時は既存 run の終了を待つか、明示的にキャンセルしてから apply する。
 
-新規リポジトリ用の Renovate preset は `default.json`。`"extends": ["github>Soli0222/repo-baseline"]` で recommended 設定と Dependency Dashboard を取り込める。既存20件の設定は変更しない。
+共通の Renovate preset は `default.json`。`"extends": ["github>Soli0222/repo-baseline"]` で recommended 設定、Dependency Dashboard、npm・Go モジュール・GitHub Actions・Docker の3日待機を取り込める。npm は Renovate の `security:minimumReleaseAgeNpm` を使う。Docker は公開日時が取得できる更新のみ待機し、GitHub の脆弱性アラートに対する修正 PR は待機対象外。この preset を継承しない既存リポジトリの設定は変更しない。
 
 ## release の集中管理
 
