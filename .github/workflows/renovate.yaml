@@ -1,0 +1,77 @@
+name: Central Renovate
+
+on:
+  schedule:
+    - cron: '37 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Target scope
+        type: choice
+        options: [pilot, all]
+        default: pilot
+      mode:
+        description: Operation
+        type: choice
+        options: [dry-run, apply]
+        default: dry-run
+
+permissions:
+  contents: read
+
+concurrency:
+  group: central-renovate
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.RENOVATE_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/create-github-app-token@v3.5.0
+        id: app-token
+        with:
+          client-id: ${{ secrets.RENOVATE_CLIENT_ID }}
+          private-key: ${{ secrets.RENOVATE_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+          permission-statuses: write
+          permission-workflows: write
+      - name: Select scope and dry-run mode
+        env:
+          SCOPE: ${{ github.event_name == 'schedule' && 'all' || inputs.scope }}
+          MODE: ${{ github.event_name == 'schedule' && 'apply' || inputs.mode }}
+        run: |
+          if [[ "$SCOPE" == "pilot" ]]; then
+            echo 'RENOVATE_AUTODISCOVER_FILTER=Soli0222/shared-workflows' >> "$GITHUB_ENV"
+          fi
+          if [[ "$MODE" == "dry-run" ]]; then
+            echo 'RENOVATE_DRY_RUN=full' >> "$GITHUB_ENV"
+          fi
+      - uses: actions/setup-python@v6
+        if: github.event_name == 'schedule' || inputs.mode == 'apply'
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Prevent overlapping legacy Renovate execution
+        if: github.event_name == 'schedule' || inputs.mode == 'apply'
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          SCOPE: ${{ github.event_name == 'schedule' && 'all' || inputs.scope }}
+        run: |
+          python -m pip install -r requirements.txt
+          python scripts/check_renovate_cutover.py --scope "$SCOPE"
+      - name: Renovate
+        uses: renovatebot/github-action@v48.0.4
+        with:
+          configurationFile: renovate-global.json
+          token: ${{ steps.app-token.outputs.token }}
+        env:
+          RENOVATE_ALLOWED_COMMANDS: '["^node scripts/sync-upstream-manifests[.]js kubevirt/(kubevirt|containerized-data-importer)$"]'
+          RENOVATE_EXIT_CODE_FOR_ERRORS: 'true'

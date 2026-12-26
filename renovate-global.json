@@ -1,0 +1,9 @@
+{
+  "platform": "github",
+  "autodiscover": true,
+  "autodiscoverFilter": ["Soli0222/*"],
+  "autodiscoverTopics": ["repo-baseline"],
+  "requireConfig": "required",
+  "onboarding": false,
+  "forkProcessing": "enabled"
+}
