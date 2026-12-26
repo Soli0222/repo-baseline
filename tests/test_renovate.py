@@ -10,6 +10,19 @@ from check_renovate_cutover import legacy_workflows
 
 
 class RenovateTests(unittest.TestCase):
+    def test_default_preset_cools_down_dependency_updates_but_not_alerts(self):
+        config = json.loads((ROOT / "default.json").read_text())
+        self.assertIn("security:minimumReleaseAgeNpm", config["extends"])
+        self.assertIsNone(config["vulnerabilityAlerts"]["minimumReleaseAge"])
+        rules = {tuple(rule["matchDatasources"]): rule for rule in config["packageRules"]}
+        for datasources in (("go",), ("github-tags", "github-releases"), ("docker",)):
+            with self.subTest(datasources=datasources):
+                rule = rules[datasources]
+                self.assertEqual(rule["minimumReleaseAge"], "3 days")
+                self.assertEqual(rule["internalChecksFilter"], "strict")
+        self.assertEqual(rules[("github-tags", "github-releases")]["matchManagers"], ["github-actions"])
+        self.assertEqual(rules[("docker",)]["minimumReleaseAgeBehaviour"], "timestamp-optional")
+
     def test_global_selection_contract(self):
         config = json.loads((ROOT / "renovate-global.json").read_text())
         self.assertEqual(config["platform"], "github")

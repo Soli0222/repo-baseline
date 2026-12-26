@@ -20,7 +20,7 @@ from migrate_topics import migrated
 def repository(name="example", **updates):
     repo = {
         "name": name, "owner": {"login": "Soli0222"}, "archived": False,
-        "topics": ["repo-baseline"], "visibility": "public",
+        "topics": ["repo-baseline"], "visibility": "public", "default_branch": "main",
         "allow_auto_merge": False, "allow_merge_commit": False,
         "allow_rebase_merge": False, "allow_squash_merge": True,
         "allow_update_branch": False, "delete_branch_on_merge": True,
@@ -108,6 +108,11 @@ class ConfigTests(unittest.TestCase):
             {"security_and_analysis": {"secret_scanning": "yes"}},
             {"security_and_analysis": {"other_feature": "enabled"}},
             {"overrides": {"../other": {}}}, {"overrides": {"foo": None}},
+            {"required_checks": None}, {"required_checks": []},
+            {"required_checks": {"../other": ["test"]}},
+            {"required_checks": {"example": "test"}}, {"required_checks": {"example": []}},
+            {"required_checks": {"example": ["test", "test"]}},
+            {"required_checks": {"example": ["\n"]}},
         ]
         for updates in cases:
             with self.subTest(updates=updates):
@@ -158,6 +163,7 @@ class CLITests(unittest.TestCase):
         self.use_user_token = False
         self.stale_reads = 0
         self.stale_payload = None
+        self.rulesets = {}
         test = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -172,6 +178,9 @@ class CLITests(unittest.TestCase):
 
             def do_PUT(self):
                 self.handle_request("PUT")
+
+            def do_POST(self):
+                self.handle_request("POST")
 
             def handle_request(self, method):
                 body = None
@@ -196,6 +205,27 @@ class CLITests(unittest.TestCase):
                     repo = next(x for x in test.repos if x["name"] == name)
                     if name == test.fail_repo:
                         status, payload = 403, {"message": "not printed"}
+                    elif "/rulesets" in self.path:
+                        rulesets = test.rulesets.setdefault(name, {})
+                        suffix = self.path.split("/rulesets", 1)[1]
+                        if method == "GET" and suffix.startswith("?"):
+                            payload = [{key: rule[key] for key in ("id", "name", "target", "source_type")}
+                                       for rule in rulesets.values()]
+                        elif method == "POST":
+                            rule_id = max(rulesets, default=0) + 1
+                            payload = {**body, "id": rule_id, "source_type": "Repository"}
+                            rulesets[rule_id] = payload
+                            status = 201
+                        else:
+                            rule_id = int(suffix.removeprefix("/"))
+                            if method == "PUT":
+                                rulesets[rule_id] = {**rulesets[rule_id], **body}
+                            payload = copy.deepcopy(rulesets[rule_id])
+                            if method == "GET":
+                                payload["rules"].reverse()
+                                for rule in payload["rules"]:
+                                    if rule["type"] == "required_status_checks":
+                                        rule["parameters"]["required_status_checks"].reverse()
                     elif self.path.endswith("/topics"):
                         if method == "PUT" and not test.ignore_updates:
                             test.stale_payload = {"names": list(repo["topics"])}
@@ -273,6 +303,75 @@ class CLITests(unittest.TestCase):
         self.assertIn("error: differences remain", result.stdout)
         self.assertEqual(len(self.writes()), 1)
 
+    def test_ruleset_dry_run_create_and_repeat(self):
+        self.repos = [repository("diary-cli"), repository("summaly", default_branch="master")]
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| diary-cli | ruleset.baseline-protect-main | missing |", result.stdout)
+        self.assertIn("with differences: 1, errors: 0", result.stdout)
+        self.assertEqual(self.writes(), [])
+        self.assertFalse(any("/summaly/rulesets" in path for _, path, _ in self.calls))
+
+        self.calls.clear()
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("verified", result.stdout)
+        [(method, path, body)] = self.writes()
+        self.assertEqual((method, path), ("POST", "/repos/Soli0222/diary-cli/rulesets"))
+        self.assertEqual(body["name"], "baseline-protect-main")
+        self.assertEqual(body["target"], "branch")
+        self.assertEqual(body["enforcement"], "active")
+        self.assertEqual(body["conditions"], {"ref_name": {"include": ["refs/heads/main"], "exclude": []}})
+        self.assertEqual(body["bypass_actors"], [])
+        rules = {rule["type"]: rule.get("parameters") for rule in body["rules"]}
+        self.assertEqual(set(rules), {"deletion", "non_fast_forward", "pull_request", "required_status_checks"})
+        reviews = rules["pull_request"]
+        self.assertEqual(reviews["allowed_merge_methods"], ["squash"])
+        self.assertEqual(reviews["required_approving_review_count"], 0)
+        self.assertIs(reviews["require_code_owner_review"], False)
+        statuses = rules["required_status_checks"]
+        self.assertIs(statuses["strict_required_status_checks_policy"], False)
+        self.assertCountEqual(statuses["required_status_checks"], [
+            {"context": name, "integration_id": 15368} for name in ("lint", "test", "build")])
+        self.calls.clear()
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("with differences: 0", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_ruleset_updates_only_the_managed_name(self):
+        self.repos = [repository("shared-workflows")]
+        baseline = {"id": 12, "name": "baseline-protect-main", "source_type": "Repository",
+                    "target": "branch", "enforcement": "disabled", "rules": []}
+        other = {**baseline, "id": 31, "name": "manual-ruleset"}
+        self.rulesets["shared-workflows"] = {12: baseline, 31: other}
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| shared-workflows | ruleset.baseline-protect-main | different |", result.stdout)
+        [(method, path, _)] = self.writes()
+        self.assertEqual((method, path), ("PUT", "/repos/Soli0222/shared-workflows/rulesets/12"))
+        self.assertEqual(self.rulesets["shared-workflows"][31], other)
+
+    def test_ruleset_does_not_replace_same_named_tag_ruleset(self):
+        self.repos = [repository("shared-workflows")]
+        self.rulesets["shared-workflows"] = {
+            12: {"id": 12, "name": "baseline-protect-main", "source_type": "Repository",
+                 "target": "tag", "enforcement": "active", "rules": []}}
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("error: conflicting ruleset name", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_ruleset_skips_private_and_non_main(self):
+        self.repos = [repository("shared-workflows", visibility="private"),
+                      repository("diary-cli", default_branch="master")]
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("skipped: non-public repository", result.stdout)
+        self.assertIn("skipped: default branch is not main", result.stdout)
+        self.assertFalse(any("/rulesets" in path for _, path, _ in self.calls))
+        self.assertEqual(self.writes(), [])
+
     def test_apply_tolerates_stale_read_without_repeating_patch(self):
         self.repos[0]["allow_merge_commit"] = True
         self.stale_reads = 1
@@ -287,10 +386,16 @@ class CLITests(unittest.TestCase):
             repository("mk-stream"), repository("spotify-nowplaying")]
         result = self.cli("--apply")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(self.writes()), 2)
-        self.assertTrue(all(path.endswith(("mk-stream", "spotify-nowplaying"))
-                            for _, path, _ in self.writes()))
-        for _, _, body in self.writes():
+        self.assertIn("with differences: 2", result.stdout)
+        writes = self.writes()
+        self.assertEqual([(method, path) for method, path, _ in writes], [
+            ("PATCH", "/repos/Soli0222/mk-stream"),
+            ("POST", "/repos/Soli0222/mk-stream/rulesets"),
+            ("PATCH", "/repos/Soli0222/spotify-nowplaying"),
+        ])
+        for method, _, body in writes:
+            if method != "PATCH":
+                continue
             self.assertEqual(body, {"security_and_analysis": {
                 "secret_scanning": {"status": "disabled"},
                 "secret_scanning_push_protection": {"status": "disabled"}}})

@@ -1,5 +1,25 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"],
-  "dependencyDashboard": {"enabled": true}
+  "extends": ["config:recommended", "security:minimumReleaseAgeNpm"],
+  "dependencyDashboard": {"enabled": true},
+  "vulnerabilityAlerts": {"minimumReleaseAge": null},
+  "packageRules": [
+    {
+      "matchDatasources": ["go"],
+      "minimumReleaseAge": "3 days",
+      "internalChecksFilter": "strict"
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "matchDatasources": ["github-tags", "github-releases"],
+      "minimumReleaseAge": "3 days",
+      "internalChecksFilter": "strict"
+    },
+    {
+      "matchDatasources": ["docker"],
+      "minimumReleaseAge": "3 days",
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
+      "internalChecksFilter": "strict"
+    }
+  ]
 }

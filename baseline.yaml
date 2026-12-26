@@ -18,6 +18,28 @@ security_and_analysis:
   secret_scanning: enabled
   secret_scanning_push_protection: enabled
 
+# public の既定ブランチ main にだけ適用する。全 PR で実行されるチェック名を指定する。
+required_checks:
+  daypassed-bot: [test]
+  diary-cli: [lint, test, build]
+  emoji-bot-gateway: [Test, Lint & Type Check, Build, Docker Build]
+  hokan: [CI required]
+  mf-account-reloader: [CI required]
+  mk-stream: [test]
+  pgroonga-cnpg: [prepare, CNPG E2E (arm64), CNPG E2E (amd64)]
+  rss-fetcher: [test]
+  shared-workflows:
+    - actionlint
+    - chart-guard cases
+    - chart-release triage cases
+    - release-retry resolve cases
+    - job condition cases
+    - Default branch reconciliation
+    - release authentication contracts
+  spotify-playlist-cli: [lint, test, build]
+  spotify-reblend: [test, "Container (linux/amd64)", "Container (linux/arm64)"]
+  sui: [CI required]
+
 # リポジトリ名ごとの例外。settings と security_and_analysis を上書きできる。
 overrides:
   mk-stream:
