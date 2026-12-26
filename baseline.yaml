@@ -1,0 +1,30 @@
+# repo-baseline topic が付いた、archived でない所有リポジトリに適用する基準設定。
+# ここに書いた項目だけを比較・修正する。description、topics、visibility などは扱わない。
+owner: Soli0222
+topic: repo-baseline
+
+settings:
+  allow_auto_merge: false
+  allow_merge_commit: false
+  allow_rebase_merge: false
+  allow_squash_merge: true
+  allow_update_branch: false
+  delete_branch_on_merge: true
+  squash_merge_commit_message: COMMIT_MESSAGES
+  squash_merge_commit_title: COMMIT_OR_PR_TITLE
+
+# public リポジトリにだけ適用する。
+security_and_analysis:
+  secret_scanning: enabled
+  secret_scanning_push_protection: enabled
+
+# リポジトリ名ごとの例外。settings と security_and_analysis を上書きできる。
+overrides:
+  mk-stream:
+    security_and_analysis:
+      secret_scanning: disabled
+      secret_scanning_push_protection: disabled
+  spotify-nowplaying:
+    security_and_analysis:
+      secret_scanning: disabled
+      secret_scanning_push_protection: disabled

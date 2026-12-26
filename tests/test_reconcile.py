@@ -1,0 +1,356 @@
+import copy
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import reconcile as r
+from migrate_topics import migrated
+
+
+def repository(name="example", **updates):
+    repo = {
+        "name": name, "owner": {"login": "Soli0222"}, "archived": False,
+        "topics": ["repo-baseline"], "visibility": "public",
+        "allow_auto_merge": False, "allow_merge_commit": False,
+        "allow_rebase_merge": False, "allow_squash_merge": True,
+        "allow_update_branch": False, "delete_branch_on_merge": True,
+        "squash_merge_commit_message": "COMMIT_MESSAGES",
+        "squash_merge_commit_title": "COMMIT_OR_PR_TITLE",
+        "security_and_analysis": {
+            "secret_scanning": {"status": "enabled"},
+            "secret_scanning_push_protection": {"status": "enabled"}},
+    }
+    repo.update(updates)
+    return repo
+
+
+class ConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.config = r.load_config()
+
+    def validate(self, config):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "baseline.yaml"
+            path.write_text(yaml.safe_dump(config))
+            return r.load_config(path)
+
+    def test_exact_baseline(self):
+        self.assertEqual(self.config["settings"], {
+            "allow_auto_merge": False, "allow_merge_commit": False,
+            "allow_rebase_merge": False, "allow_squash_merge": True,
+            "allow_update_branch": False, "delete_branch_on_merge": True,
+            "squash_merge_commit_message": "COMMIT_MESSAGES",
+            "squash_merge_commit_title": "COMMIT_OR_PR_TITLE"})
+        self.assertEqual(self.config["security_and_analysis"], {
+            "secret_scanning": "enabled", "secret_scanning_push_protection": "enabled"})
+
+    def test_correct_repo_has_no_diff(self):
+        self.assertEqual(r.diff(self.config, repository()), [])
+
+    def test_only_allowlisted_fields_in_patch(self):
+        repo = repository(allow_merge_commit=True, description="user description",
+                          homepage="https://example.com", has_issues=False, default_branch="develop")
+        self.assertEqual(r.patch_body(r.diff(self.config, repo)), {"allow_merge_commit": False})
+
+    def test_all_merge_settings_reconcile(self):
+        repo = repository()
+        for key in self.config["settings"]:
+            repo.pop(key)
+        body = r.patch_body(r.diff(self.config, repo))
+        self.assertEqual(body, self.config["settings"])
+
+    def test_public_security_patch(self):
+        repo = repository(security_and_analysis={
+            "secret_scanning": {"status": "disabled"},
+            "secret_scanning_push_protection": {"status": "disabled"}})
+        self.assertEqual(r.patch_body(r.diff(self.config, repo)), {
+            "security_and_analysis": {
+                "secret_scanning": {"status": "enabled"},
+                "secret_scanning_push_protection": {"status": "enabled"}}})
+
+    def test_private_security_is_untouched(self):
+        for visibility in ("private", "internal", None):
+            with self.subTest(visibility=visibility):
+                repo = repository(visibility=visibility, security_and_analysis={})
+                self.assertEqual(r.diff(self.config, repo), [])
+
+    def test_security_exceptions(self):
+        self.assertEqual(set(self.config["overrides"]), {"mk-stream", "spotify-nowplaying"})
+        for name in self.config["overrides"]:
+            with self.subTest(name=name):
+                desired = r.desired(self.config, repository(name))[1]
+                self.assertEqual(desired, {
+                    "secret_scanning": "disabled", "secret_scanning_push_protection": "disabled"})
+
+    def test_unknown_security_is_reported(self):
+        changes = r.diff(self.config, repository(security_and_analysis=None))
+        self.assertEqual(len(changes), 2)
+        self.assertTrue(all(change[1] is r.UNKNOWN for change in changes))
+        self.assertEqual(r.show(r.UNKNOWN), "?")
+
+    def test_invalid_configuration(self):
+        cases = [
+            {"visibility": "private"}, {"owner": "../other"}, {"topic": "bad topic"},
+            {"settings": {"allow_squash_merge": "true"}},
+            {"settings": {"description": "changed"}},
+            {"settings": {"squash_merge_commit_title": []}},
+            {"settings": {"security_and_analysis": {}}},
+            {"security_and_analysis": {"secret_scanning": "yes"}},
+            {"security_and_analysis": {"other_feature": "enabled"}},
+            {"overrides": {"../other": {}}}, {"overrides": {"foo": None}},
+        ]
+        for updates in cases:
+            with self.subTest(updates=updates):
+                with self.assertRaises(r.ConfigError):
+                    self.validate({**self.config, **updates})
+
+    def test_topic_migration_preserves_other_topics(self):
+        self.assertEqual(migrated(["go", "renovate", "cli"], "repo-baseline"),
+                         ["cli", "go", "repo-baseline"])
+        self.assertEqual(migrated(["repo-baseline", "renovate"], "repo-baseline"),
+                         ["repo-baseline"])
+
+    def test_pagination_link(self):
+        self.assertEqual(r.next_link('<https://api.github.com/p2>; rel="next", <p9>; rel="last"'),
+                         "https://api.github.com/p2")
+        self.assertIsNone(r.next_link(None))
+
+    def test_user_token_fallback_and_filter(self):
+        class Fake:
+            def paginate(self, url, key=None):
+                if key:
+                    raise r.urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+                return iter([
+                    repository("yes"), repository("archived", archived=True),
+                    repository("unmanaged", topics=[]),
+                    repository("other", owner={"login": "someone-else"}),
+                    repository("fork", fork=True),
+                ])
+        self.assertEqual([x["name"] for x in r.target_repositories(Fake(), self.config)],
+                         ["fork", "yes"])
+
+    def test_server_errors_do_not_fall_back(self):
+        class Fake:
+            def paginate(self, url, key=None):
+                raise r.urllib.error.HTTPError(url, 500, "Internal Error", {}, None)
+        with self.assertRaises(r.urllib.error.HTTPError):
+            r.target_repositories(Fake(), self.config)
+
+
+class CLITests(unittest.TestCase):
+    def setUp(self):
+        self.repos = [repository()]
+        self.calls = []
+        self.fail_repo = None
+        self.ignore_updates = False
+        self.changed_target = None
+        self.page_size = 100
+        self.use_user_token = False
+        test = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                self.handle_request("GET")
+
+            def do_PATCH(self):
+                self.handle_request("PATCH")
+
+            def do_PUT(self):
+                self.handle_request("PUT")
+
+            def handle_request(self, method):
+                body = None
+                if method != "GET":
+                    body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                test.calls.append((method, self.path, body))
+                status, payload, headers = 200, {}, {}
+                if self.path.startswith(("/installation/repositories?", "/user/repos?")):
+                    if test.use_user_token and self.path.startswith("/installation/"):
+                        status, payload = 403, {"message": "Forbidden"}
+                    else:
+                        page = 2 if "page=2" in self.path else 1
+                        start = (page - 1) * test.page_size
+                        repos = test.repos[start:start + test.page_size]
+                        payload = repos if self.path.startswith("/user/") else {"repositories": repos}
+                        if start + test.page_size < len(test.repos):
+                            headers["Link"] = (
+                                f'<http://127.0.0.1:{test.server.server_port}'
+                                f'/installation/repositories?per_page=100&page=2>; rel="next"')
+                else:
+                    name = self.path.split("/")[3]
+                    repo = next(x for x in test.repos if x["name"] == name)
+                    if name == test.fail_repo:
+                        status, payload = 403, {"message": "not printed"}
+                    elif self.path.endswith("/topics"):
+                        if method == "PUT" and not test.ignore_updates:
+                            repo["topics"] = body["names"]
+                        payload = {"names": repo["topics"]}
+                    else:
+                        if method == "PATCH" and not test.ignore_updates:
+                            for key, value in body.items():
+                                if isinstance(value, dict):
+                                    repo.setdefault(key, {}).update(value)
+                                else:
+                                    repo[key] = value
+                        payload = copy.deepcopy(repo)
+                        if test.changed_target:
+                            payload.update(test.changed_target)
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.end_headers()
+                self.wfile.write(json.dumps(payload).encode())
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.thread.join)
+        self.addCleanup(self.server.shutdown)
+
+    def cli(self, *args, script="reconcile.py"):
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary.md"
+            env = {**os.environ, "GITHUB_TOKEN": "test-not-a-real-token",
+                   "GITHUB_API_URL": f"http://127.0.0.1:{self.server.server_port}",
+                   "GITHUB_STEP_SUMMARY": str(summary)}
+            result = subprocess.run([sys.executable, str(ROOT / "scripts" / script), *args],
+                                    env=env, text=True, capture_output=True, timeout=10)
+            if summary.exists():
+                self.assertEqual(summary.read_text(), result.stdout)
+            return result
+
+    def writes(self):
+        return [(method, path, body) for method, path, body in self.calls if method != "GET"]
+
+    def test_default_dry_run_never_writes(self):
+        self.repos[0]["allow_merge_commit"] = True
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("targets: 1, with differences: 1, errors: 0", result.stdout)
+        self.assertIn("planned", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_apply_and_repeat(self):
+        self.repos[0]["allow_merge_commit"] = True
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("verified", result.stdout)
+        self.assertEqual(self.writes(), [
+            ("PATCH", "/repos/Soli0222/example", {"allow_merge_commit": False})])
+        self.calls.clear()
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("with differences: 0", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_failed_update_is_not_success(self):
+        self.repos[0]["allow_merge_commit"] = True
+        self.ignore_updates = True
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("error: differences remain", result.stdout)
+
+    def test_private_and_override_apply(self):
+        self.repos = [
+            repository("private", visibility="private", security_and_analysis={}),
+            repository("mk-stream"), repository("spotify-nowplaying")]
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.writes()), 2)
+        self.assertTrue(all(path.endswith(("mk-stream", "spotify-nowplaying"))
+                            for _, path, _ in self.writes()))
+        for _, _, body in self.writes():
+            self.assertEqual(body, {"security_and_analysis": {
+                "secret_scanning": {"status": "disabled"},
+                "secret_scanning_push_protection": {"status": "disabled"}}})
+
+    def test_filter_and_pagination(self):
+        self.page_size = 2
+        self.repos = [repository("first"), repository("archived", archived=True),
+                      repository("unmanaged", topics=[]), repository("fork", fork=True),
+                      repository("foreign", owner={"login": "other"})]
+        # Two pages are sufficient for this fixture.
+        self.repos.pop()
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("targets: 2", result.stdout)
+        self.assertTrue(any("page=2" in path for _, path, _ in self.calls))
+        self.assertEqual(self.writes(), [])
+
+    def test_user_token_real_cli_fallback(self):
+        self.use_user_token = True
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(path.startswith("/user/repos?") for _, path, _ in self.calls))
+
+    def test_target_removed_since_listing(self):
+        for updates in ({"archived": True}, {"topics": []},
+                        {"owner": {"login": "other"}}):
+            with self.subTest(updates=updates):
+                self.changed_target = updates
+                result = self.cli("--apply")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("skipped", result.stdout)
+                self.assertEqual(self.writes(), [])
+
+    def test_one_error_does_not_skip_other_repos(self):
+        self.repos = [repository("bad"), repository("good", allow_merge_commit=True)]
+        self.fail_repo = "bad"
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("HTTP 403", result.stdout)
+        self.assertNotIn("not printed", result.stdout)
+        self.assertEqual(len(self.writes()), 1)
+        self.assertEqual(self.writes()[0][1], "/repos/Soli0222/good")
+
+    def test_topic_override_cannot_apply(self):
+        result = self.cli("--topic", "renovate", "--apply")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(self.calls, [])
+
+    def test_topic_migration_dry_run_apply_and_repeat(self):
+        self.repos = [
+            repository("one", topics=["renovate", "go"]),
+            repository("both", topics=["renovate", "repo-baseline"]),
+            repository("archived", topics=["renovate"], archived=True),
+            repository("other", topics=["unrelated"])]
+        result = self.cli(script="migrate_topics.py")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("targets: 2, errors: 0", result.stdout)
+        self.assertEqual(self.writes(), [])
+        result = self.cli("--apply", script="migrate_topics.py")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.writes()), 2)
+        self.assertEqual(self.repos[0]["topics"], ["go", "repo-baseline"])
+        self.assertEqual(self.repos[1]["topics"], ["repo-baseline"])
+        self.calls.clear()
+        result = self.cli("--apply", script="migrate_topics.py")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("targets: 0, errors: 0", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_topic_migration_failed_verification(self):
+        self.repos = [repository(topics=["renovate"])]
+        self.ignore_updates = True
+        result = self.cli("--apply", script="migrate_topics.py")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("error: topics differ", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

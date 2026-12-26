@@ -1,0 +1,49 @@
+name: Reconcile repository settings
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Operation
+        type: choice
+        options: [dry-run, apply]
+        default: dry-run
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repository-settings
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - uses: actions/create-github-app-token@v3.5.0
+        id: app-token
+        with:
+          client-id: ${{ secrets.BASELINE_CLIENT_ID }}
+          private-key: ${{ secrets.BASELINE_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-administration: write
+      - name: Reconcile
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          APPLY: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'apply' || github.event_name == 'schedule' && vars.RECONCILE_APPLY == 'true' }}
+        run: |
+          args=()
+          if [[ "$APPLY" == "true" ]]; then args+=(--apply); fi
+          python scripts/reconcile.py "${args[@]}"

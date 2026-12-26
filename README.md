@@ -1,0 +1,85 @@
+# repo-baseline
+
+`repo-baseline` topic が付いた、archived でない `Soli0222` 所有のリポジトリを基準設定に揃える。fork も対象にする。リポジトリの作成・削除や Terraform state は扱わない。
+
+## 基準設定
+
+設定値は [`baseline.yaml`](baseline.yaml) を参照する。マージ方式、マージ後のブランチ削除、public リポジトリの secret scanning と push protection だけを管理する。`mk-stream` と `spotify-nowplaying` の scanning 無効設定は例外として維持する。
+
+description、homepage、topics、visibility、`has_*`、default branch、ruleset、secrets は変更しない。管理から外す場合は `repo-baseline` topic を外す。設定値はそのまま残る。
+
+## 認証
+
+専用の baseline GitHub App を使用する。
+
+- Repository permissions: **Administration: Read and write**、**Metadata: Read-only**
+- Webhook: 無効
+- インストール先: Soli0222、All repositories
+- Actions secrets（このリポジトリだけ）: `BASELINE_CLIENT_ID`、`BASELINE_PRIVATE_KEY`
+
+workflow は `owner` を明示してインストール先全体のトークンを作り、`permission-administration: write` に権限を限定する。App の秘密鍵は他のリポジトリに配布しない。
+
+## 実行
+
+`reconcile.yaml` は毎日 03:17 UTC と手動で実行する。main ブランチ以外では実行しない。結果はログと Actions の Summary に表示する。
+
+- 定期実行は Repository variable `RECONCILE_APPLY` が `true` のときだけ適用する。未設定または `false` なら dry-run。
+- 手動実行は `mode=dry-run`（既定）と `mode=apply` を選ぶ。定期実行の変数に関係なく、指定した mode に従う。
+- 差分のあるフィールドだけ PATCH する。適用後に GET し、差分が残れば失敗として扱う。
+- 現在値が API に表示されない場合は `?` を表示する。`?` は実際のドリフトが確認できたという意味ではない。Administration 権限のある App で再確認する。
+- 途中のリポジトリで API エラーになっても残りを処理し、最終的に失敗を返す。途中まで適用された変更を自動では戻さない。
+- 一覧取得後に topic が外れた、archive された、所有者が変わった場合は、詳細取得時に検出してスキップする。
+
+```bash
+# 読み取りだけ
+gh workflow run reconcile.yaml -R Soli0222/repo-baseline -f mode=dry-run
+
+# 差分を確認した後に適用
+gh workflow run reconcile.yaml -R Soli0222/repo-baseline -f mode=apply
+```
+
+topic の移行 workflow と reconcile は同じ concurrency group を使い、同時に設定を書き換えない。ただし GitHub UI などからの同時編集との原子的な排他はできない。
+
+## 初回導入
+
+1. baseline App を作成・インストールし、上記の secrets を登録する。`RECONCILE_APPLY=false` にする。
+2. 既存の Terraform 管理を解除する。pke の管理解除構成で plan が **forget 64 件だけ**であることを確認し、ローカルで apply する。`terraform state list` が空になるまで、この reconciler の apply は行わない。
+3. topic 移行の dry-run を確認する。既存の `renovate` topic が付いた所有リポジトリだけが対象になる。他の topic は残す。
+4. topic を移行する。もう一度実行すると対象は 0 件になる。移行中に失敗した場合も同じコマンドで残りを処理できる。
+5. reconcile の dry-run を確認してから手動 apply する。再度 dry-run し、差分が 0 件になったことを確認する。
+6. `RECONCILE_APPLY=true` にして定期適用を有効にする。
+
+```bash
+gh workflow run migrate-topics.yaml -R Soli0222/repo-baseline -f apply=false
+# Summary で対象と topic の変更内容を確認してから
+gh workflow run migrate-topics.yaml -R Soli0222/repo-baseline -f apply=true
+
+gh workflow run reconcile.yaml -R Soli0222/repo-baseline -f mode=dry-run
+# Summary を確認してから
+gh workflow run reconcile.yaml -R Soli0222/repo-baseline -f mode=apply
+gh workflow run reconcile.yaml -R Soli0222/repo-baseline -f mode=dry-run
+# 差分 0 を確認してから
+gh variable set RECONCILE_APPLY -R Soli0222/repo-baseline --body true
+```
+
+各 `gh workflow run` は完了を待たずに戻る。**1 行ごとに Actions で完了と Summary を確認してから次へ進む。** topic 変更 API は全 topic を置き換えるため、移行中の手動 topic 編集は避ける。
+
+## ローカル開発
+
+Python 3.12 以上を使用する。
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python scripts/reconcile.py --validate
+python -m unittest discover -s tests -v
+
+# gh のログイン情報で読み取り専用の実機確認
+GITHUB_TOKEN="$(gh auth token)" python scripts/reconcile.py
+GITHUB_TOKEN="$(gh auth token)" python scripts/migrate_topics.py
+```
+
+移行前の確認だけは `scripts/reconcile.py --topic renovate` で旧 topic を選べる。`--topic` と `--apply` の併用は禁止している。
+
+テストは一時的なローカル HTTP サーバーに対して実際の CLI を実行する。実 GitHub への書き込みは行わない。
