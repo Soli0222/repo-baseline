@@ -113,6 +113,9 @@ class ConfigTests(unittest.TestCase):
             {"required_checks": {"example": "test"}}, {"required_checks": {"example": []}},
             {"required_checks": {"example": ["test", "test"]}},
             {"required_checks": {"example": ["\n"]}},
+            {"required_checks": {"example": {"branch": "master"}}},
+            {"required_checks": {"example": {"branch": "other", "checks": ["test"]}}},
+            {"required_checks": {"example": {"branch": "master", "checks": []}}},
         ]
         for updates in cases:
             with self.subTest(updates=updates):
@@ -304,13 +307,13 @@ class CLITests(unittest.TestCase):
         self.assertEqual(len(self.writes()), 1)
 
     def test_ruleset_dry_run_create_and_repeat(self):
-        self.repos = [repository("diary-cli"), repository("summaly", default_branch="master")]
+        self.repos = [repository("diary-cli"), repository("unconfigured", default_branch="master")]
         result = self.cli()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("| diary-cli | ruleset.baseline-protect-main | missing |", result.stdout)
         self.assertIn("with differences: 1, errors: 0", result.stdout)
         self.assertEqual(self.writes(), [])
-        self.assertFalse(any("/summaly/rulesets" in path for _, path, _ in self.calls))
+        self.assertFalse(any("/unconfigured/rulesets" in path for _, path, _ in self.calls))
 
         self.calls.clear()
         result = self.cli("--apply")
@@ -362,13 +365,34 @@ class CLITests(unittest.TestCase):
         self.assertIn("error: conflicting ruleset name", result.stdout)
         self.assertEqual(self.writes(), [])
 
+    def test_explicit_master_ruleset_create_and_repeat(self):
+        self.repos = [repository("summaly", default_branch="master")]
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| summaly | ruleset.baseline-protect-master | missing | active on master | verified |",
+                      result.stdout)
+        [(method, path, body)] = self.writes()
+        self.assertEqual((method, path), ("POST", "/repos/Soli0222/summaly/rulesets"))
+        self.assertEqual(body["conditions"]["ref_name"]["include"], ["refs/heads/master"])
+        statuses = next(rule["parameters"] for rule in body["rules"] if rule["type"] == "required_status_checks")
+        self.assertCountEqual(statuses["required_status_checks"], [
+            {"context": name, "integration_id": 15368}
+            for name in ("test", "summaly-lint", "Container (linux/amd64)", "Container (linux/arm64)")])
+        self.calls.clear()
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("with differences: 0", result.stdout)
+        self.assertEqual(self.writes(), [])
+
     def test_ruleset_skips_private_and_non_main(self):
         self.repos = [repository("shared-workflows", visibility="private"),
-                      repository("diary-cli", default_branch="master")]
+                      repository("diary-cli", default_branch="master"),
+                      repository("summaly", default_branch="main")]
         result = self.cli("--apply")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("skipped: non-public repository", result.stdout)
         self.assertIn("skipped: default branch is not main", result.stdout)
+        self.assertIn("skipped: default branch is not master", result.stdout)
         self.assertFalse(any("/rulesets" in path for _, path, _ in self.calls))
         self.assertEqual(self.writes(), [])
 
@@ -392,6 +416,7 @@ class CLITests(unittest.TestCase):
             ("PATCH", "/repos/Soli0222/mk-stream"),
             ("POST", "/repos/Soli0222/mk-stream/rulesets"),
             ("PATCH", "/repos/Soli0222/spotify-nowplaying"),
+            ("POST", "/repos/Soli0222/spotify-nowplaying/rulesets"),
         ])
         for method, _, body in writes:
             if method != "PATCH":

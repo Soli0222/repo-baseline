@@ -6,7 +6,7 @@
 
 設定値は [`baseline.yaml`](baseline.yaml) を参照する。マージ方式、マージ後のブランチ削除、public リポジトリの secret scanning と push protection、および下記の Ruleset を管理する。`mk-stream` と `spotify-nowplaying` の scanning 無効設定は例外として維持する。
 
-`required_checks` に明記した public リポジトリのうち、既定ブランチが `main` のものだけに `baseline-protect-main` を適用する。`main` への変更は PR と GitHub Actions の必須チェックを通し、squash merge のみを許可する。承認、ベースブランチへの追従、bypass は要求・許可しない。`main` の削除と force push も禁止する。別名の Ruleset に触れない。非 public、`master`、まだ常時チェックが揃わないリポジトリは、この Ruleset の適用対象にしない。
+`required_checks` に明記した public リポジトリに `baseline-protect-<branch>` を適用する。チェック名のリストは `main` を対象とし、`branch: master` と `checks` を明記すれば `master` を対象にできる。設定したブランチが実際の既定ブランチと一致しない場合はスキップする。保護対象への変更は PR と GitHub Actions の必須チェックを通し、squash merge のみを許可する。承認と最新化は不要、bypass・ブランチ削除・force push は禁止。別名の Ruleset には触れない。
 
 `required_checks` を変更する場合は、全 PR で走る一意なチェック名をリポジトリの Actions で確認する。`paths` 付きの workflow や release 用 job を必須にしない。
 

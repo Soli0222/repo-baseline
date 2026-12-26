@@ -32,7 +32,6 @@ SETTINGS = {
 }
 SECURITY = {"secret_scanning", "secret_scanning_push_protection"}
 UNKNOWN = object()
-RULESET = "baseline-protect-main"
 GITHUB_ACTIONS_APP = 15368
 
 
@@ -78,13 +77,20 @@ def load_config(path=CONFIG):
     required_checks = config.get("required_checks", {})
     if not isinstance(required_checks, dict):
         raise ConfigError("required_checks: mapping required")
-    for name, contexts in required_checks.items():
+    for name, entry in required_checks.items():
         if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]+", name):
             raise ConfigError("required_checks: invalid repository name")
+        if isinstance(entry, list):
+            entry = {"branch": "main", "checks": entry}
+        if (not isinstance(entry, dict) or set(entry) != {"branch", "checks"}
+                or entry["branch"] not in ("main", "master")):
+            raise ConfigError(f"required_checks.{name}: expected a check list or branch (main/master) and checks")
+        contexts = entry["checks"]
         if (not isinstance(contexts, list) or not contexts
                 or any(not isinstance(c, str) or not c.isprintable() or not c.strip() for c in contexts)
                 or len(set(contexts)) != len(contexts)):
             raise ConfigError(f"required_checks.{name}: non-empty list of unique check names required")
+        required_checks[name] = entry
     config["required_checks"] = required_checks
     overrides = config.get("overrides") or {}
     if not isinstance(overrides, dict):
@@ -216,13 +222,13 @@ def verify_update(github, path, matches):
     return False
 
 
-def main_ruleset(contexts):
+def branch_ruleset(branch, contexts):
     return {
-        "name": RULESET,
+        "name": f"baseline-protect-{branch}",
         "target": "branch",
         "enforcement": "active",
         "bypass_actors": [],
-        "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
+        "conditions": {"ref_name": {"include": [f"refs/heads/{branch}"], "exclude": []}},
         "rules": [
             {"type": "deletion"},
             {"type": "non_fast_forward"},
@@ -262,20 +268,20 @@ def ruleset_state(ruleset):
     )
 
 
-def reconcile_main_ruleset(github, repo_path, contexts, apply):
+def reconcile_ruleset(github, repo_path, wanted, apply):
     collection = f"{repo_path}/rulesets"
+    name = wanted["name"]
     existing = [rule for rule in github.paginate(f"{collection}?includes_parents=false&per_page=100")
-                if rule["name"] == RULESET]
+                if rule["name"] == name]
     if existing and (len(existing) != 1 or existing[0]["target"] != "branch"
                      or existing[0]["source_type"] != "Repository"):
         return "conflict", "error: conflicting ruleset name"
-    wanted = main_ruleset(contexts)
     wanted_state = ruleset_state(wanted)
     current = "missing"
     if existing:
         path = f"{collection}/{existing[0]['id']}"
         actual, _ = github.request("GET", path)
-        if actual["name"] != RULESET or actual["target"] != "branch":
+        if actual["name"] != name or actual["target"] != "branch":
             return "conflict", "error: conflicting ruleset name"
         if ruleset_state(actual) == wanted_state:
             return None
@@ -343,20 +349,22 @@ def main(argv=None):
                 for field, current, wanted in changes:
                     lines.append(f"| {name} | {field} | {show(current)} | {show(wanted)} | {result} |")
 
-            contexts = config["required_checks"].get(name)
-            if contexts:
-                field = f"ruleset.{RULESET}"
+            entry = config["required_checks"].get(name)
+            if entry:
+                branch = entry["branch"]
+                wanted = branch_ruleset(branch, entry["checks"])
+                field = f"ruleset.{wanted['name']}"
                 if repo.get("visibility") != "public":
                     lines.append(f"| {name} | {field} | - | - | skipped: non-public repository |")
-                elif repo.get("default_branch") != "main":
-                    lines.append(f"| {name} | {field} | - | - | skipped: default branch is not main |")
+                elif repo.get("default_branch") != branch:
+                    lines.append(f"| {name} | {field} | - | - | skipped: default branch is not {branch} |")
                 else:
-                    change = reconcile_main_ruleset(github, path, contexts, args.apply)
+                    change = reconcile_ruleset(github, path, wanted, args.apply)
                     if change:
                         current, result = change
                         drifted += not changes
                         failures += result.startswith("error:")
-                        lines.append(f"| {name} | {field} | {current} | active on main | {result} |")
+                        lines.append(f"| {name} | {field} | {current} | active on {branch} | {result} |")
         except urllib.error.HTTPError as error:
             failures += 1
             # Response bodies are not echoed; they are not needed to locate the failure.
