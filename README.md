@@ -8,7 +8,7 @@
 
 `required_checks` に明記した public リポジトリに `baseline-protect-<branch>` を適用する。チェック名のリストは `main` を対象とし、`branch: master` と `checks` を明記すれば `master` を対象にできる。設定したブランチが実際の既定ブランチと一致しない場合はスキップする。保護対象への変更は PR と GitHub Actions の必須チェックを通し、squash merge のみを許可する。承認と最新化は不要、bypass・ブランチ削除・force push は禁止。別名の Ruleset には触れない。
 
-例外として、`actions_bypass` に列挙したリポジトリは GitHub Actions（`GITHUB_TOKEN`、App ID 15368）を常時 bypass にする。shared-workflows の `publish-chart` が Helm chart の版上げを既定ブランチへ直接 commit back するためで、chart を公開するリポジトリだけに限る。その代わり、これらのリポジトリでは `contents: write` を持つ workflow が既定ブランチへ直接 push できるため、PR で動く workflow には `contents: write` を与えない。列挙するのは `required_checks` に登録済みのリポジトリだけ。
+GitHub Actions（App ID 15368）を bypass にする案は、現環境の Ruleset API に HTTP 422 で拒否されたため撤回した。chart の版上げには下記の集中 chart 版上げ PR を使う。保護を弱めたり、App の鍵を各リポジトリに配布したりしない。
 
 `required_checks` を変更する場合は、全 PR で走る一意なチェック名をリポジトリの Actions で確認する。`paths` 付きの workflow や release 用 job を必須にしない。
 
@@ -138,3 +138,40 @@ gh workflow run release-merge.yaml -R Soli0222/repo-baseline -f scope=pilot -f m
 ```
 
 ローカル検証は Python テストに加えて `npm ci --ignore-scripts && npm test` を実行する。fork プラグインは summaly の既存実装と回帰テストを引き継いでいる。
+
+## chart 版上げ PR の集中管理
+
+`chart-prs.yaml` は既存の release App で chart の patch 版上げ PR を作成・更新し、チェック完了後に squash merge する。公開先は public リポジトリの `oci://ghcr.io/<owner>/charts` に限る。新しい App 権限、PAT、鍵の配布は不要で、Ruleset の bypass は使わない。
+
+- 毎時 23 / 53 分に `RELEASE_ENABLED=true` のときだけ全管理対象を処理する。手動実行は `scope=pilot`（emoji-renderer）、`mode=dry-run` が既定。既定ブランチの main / master は各対象の API 応答から取得する。
+- 対象は owner / topic / archived / public を再確認し、すべての公開用 reusable workflow 呼び出しに `chart-bump-via-pr: true` が明記されたリポジトリだけに絞る。未移行の呼び出し元には書き込まない。複数の chart を1リポジトリから公開する構成や、動的な chart パスは対象外。
+- `chart-release` は既定ブランチへの `charts/**`、`<chart-dir>/**` または `<chart-dir>/Chart.yaml` の push で動く必要がある。`paths-ignore` / `branches-ignore` を使う構成は対象外。App が作った PR では通常の CI が走り、マージ後の push で既存の chart 公開が動く。
+- Git と OCI を Helm package 後の内容で比較する。公開済み版との差が root Chart.yaml の appVersion だけなら、Chart.yaml の version だけを patch で1つ上げる。Git の版が未公開なら PR は不要で、既存の publish workflow に任せる。OCI の版が先行している場合や、同じ版で chart の内容も変わっている場合はエラーにする。image の存在確認と publish は引き続き各アプリの publish workflow が行う。
+- PR ブランチは `chart-version--branches--<default-branch>`。作成者が release App の bot で、同じリポジトリ内の非 draft PR、差分が Chart.yaml の patch 版上げだけ、という条件を毎回確認する。手動編集や他のファイル変更があれば触らない。
+- 新しい appVersion が来たら同じ PR を更新する。新しい既定ブランチと古い PR head を親にした commit を作るため force push は不要。既定ブランチには直接 push しない。PR 作成前に処理が中断しても、App 所有・version 変更だけの孤立ブランチなら再開できる。閉じた PR のブランチが残っている場合は自動再作成せずエラーにする。
+- check が1つ以上あり、すべて完了して SUCCESS / NEUTRAL / SKIPPED、merge state が CLEAN の場合だけ、確認済みの head SHA を指定してマージする。チェック待ちなら次回実行まで保留する。PR 更新後の古い head や、検証中に既定ブランチが動いた場合はマージしない。
+- chart の集中処理内だけで排他する。週次 release merge と concurrency group を分け、chart の定期実行が週次 release の pending run を置き換えないようにする。
+
+### 導入順と停止位置
+
+1. shared-workflows の対応版を新しいタグで公開する。公開済みタグは動かさない。`chart-bump-via-pr` の既定値は `false` なので、既存の呼び出し元は従来どおりに動く。
+2. この集中 workflow を導入する。対象がまだ opt-in していなければ書き込みはない。
+3. pilot の `chart-release`、`release-pipeline`、`release-retry`、直接の `publish-chart` 呼び出しをすべて対応タグに更新し、次を指定する。公開と PR の各 CI を確認する。
+
+   ```yaml
+   with:
+     chart-bump-via-pr: true
+   ```
+
+4. `scope=pilot, mode=dry-run` の対象と版上げ内容を確認してから `apply` する。PR の CI とマージ後の chart 公開を確認して、残りの呼び出し元へ展開する。新しい必須チェックや保護の例外は追加しない。
+
+```bash
+gh workflow run chart-prs.yaml -R Soli0222/repo-baseline -f scope=pilot -f mode=dry-run
+# 完了後の Summary を確認してから実行する
+gh workflow run chart-prs.yaml -R Soli0222/repo-baseline -f scope=pilot -f mode=apply
+
+# ローカルも既定は読み取り専用。Helm を PATH に置く
+RELEASE_APP_SLUG=pke-release-app GITHUB_TOKEN="$(gh auth token)" python scripts/chart_prs.py prs
+```
+
+`python -m unittest discover -s tests -v` は模擬 API、実際の CLI、Helm package による比較を検証する。Helm 未導入時は package 比較テストが skip になるため、CI では Helm を導入して実行する。実 GitHub / GHCR への書き込みはしない。
