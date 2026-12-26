@@ -83,3 +83,27 @@ GITHUB_TOKEN="$(gh auth token)" python scripts/migrate_topics.py
 移行前の確認だけは `scripts/reconcile.py --topic renovate` で旧 topic を選べる。`--topic` と `--apply` の併用は禁止している。
 
 テストは一時的なローカル HTTP サーバーに対して実際の CLI を実行する。実 GitHub への書き込みは行わない。
+
+## 集中実行 Renovate
+
+`renovate-global.json` は owner と topic で対象を絞り、各リポジトリの設定をそのまま読む。設定のないリポジトリは処理せず、onboarding PR も作らない。fork の summaly も対象にする。既存の branch prefix と App は変えないため、既存の更新 PR を引き継ぐ。
+
+Renovate App の `RENOVATE_CLIENT_ID` と `RENOVATE_PRIVATE_KEY` をこのリポジトリだけに登録する。新しい鍵を使っても、全リポジトリの移行と release の切り替えが完了するまでは古い鍵を無効化しない。
+
+- 手動実行: `scope=pilot` は shared-workflows だけ、`scope=all` は対象全体。既定は `mode=dry-run`（Renovate の `dryRun=full`）。
+- 定期実行: `RENOVATE_ENABLED=true` のときだけ 3 時間ごとに対象全体へ適用する。移行完了まで `false` または未設定にする。
+- apply 前に対象の `.github/workflows/renovate.yaml` / `renovate.yml` が残っていないことを確認し、1 件でもあれば書き込みを止める。並行運用はしない。
+- pke の post-upgrade command の許可パターンは workflow の `RENOVATE_ALLOWED_COMMANDS` に引き継ぐ。
+
+```bash
+# まずは既存 workflow を残したまま読み取り専用で確認
+gh workflow run renovate.yaml -R Soli0222/repo-baseline -f scope=pilot -f mode=dry-run
+# shared-workflows の旧 Renovate workflow 削除をマージし、旧 run の終了を確認してから
+gh workflow run renovate.yaml -R Soli0222/repo-baseline -f scope=pilot -f mode=apply
+# pilot の PR / dashboard 更新を確認し、残りの旧 workflow 削除をマージしてから
+gh workflow run renovate.yaml -R Soli0222/repo-baseline -f scope=all -f mode=apply
+# 全体の実行結果を確認してから
+gh variable set RENOVATE_ENABLED -R Soli0222/repo-baseline --body true
+```
+
+旧 workflow の削除前に始まった run は、削除をマージしても止まらない。切り替え時は既存 run の終了を待つか、明示的にキャンセルしてから apply する。
