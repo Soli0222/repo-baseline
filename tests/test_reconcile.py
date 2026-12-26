@@ -346,6 +346,23 @@ class CLITests(unittest.TestCase):
         self.assertIn("with differences: 0", result.stdout)
         self.assertEqual(self.writes(), [])
 
+    def test_ruleset_detects_non_default_review_parameter(self):
+        self.repos = [repository("diary-cli")]
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        (ruleset,) = self.rulesets["diary-cli"].values()
+        reviews = next(rule["parameters"] for rule in ruleset["rules"] if rule["type"] == "pull_request")
+        reviews["require_extra_approval_for_unattributed_changes"] = False
+
+        self.calls.clear()
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| diary-cli | ruleset.baseline-protect-main | different | active on main | planned |",
+                      result.stdout)
+        self.assertIn("with differences: 1, errors: 0", result.stdout)
+        self.assertEqual(self.writes(), [])
+
     def test_ruleset_updates_only_the_managed_name(self):
         self.repos = [repository("shared-workflows")]
         baseline = {"id": 12, "name": "baseline-protect-main", "source_type": "Repository",
