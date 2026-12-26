@@ -18,15 +18,16 @@ security_and_analysis:
   secret_scanning: enabled
   secret_scanning_push_protection: enabled
 
-# public の既定ブランチ main にだけ適用する。全 PR で実行されるチェック名を指定する。
+# public の既定ブランチにだけ適用する。チェック名だけの場合は main。
 required_checks:
   daypassed-bot: [test]
   diary-cli: [lint, test, build]
   emoji-bot-gateway: [Test, Lint & Type Check, Build, Docker Build]
   emoji-renderer: [CI required]
   hokan: [CI required]
-  mf-account-reloader: [CI required]
   mk-stream: [test]
+  navidrome-curator: [CI required]
+  note-tweet-connector: [CI required]
   pgroonga-cnpg: [prepare, CNPG E2E (arm64), CNPG E2E (amd64)]
   pke: [CI required]
   rss-fetcher: [test]
@@ -38,9 +39,13 @@ required_checks:
     - job condition cases
     - Default branch reconciliation
     - release authentication contracts
+  spotify-nowplaying: [CI required, "Container (linux/amd64)", "Container (linux/arm64)"]
   spotify-playlist-cli: [lint, test, build]
   spotify-reblend: [test, "Container (linux/amd64)", "Container (linux/arm64)"]
   sui: [CI required]
+  summaly:
+    branch: master
+    checks: [test, summaly-lint, "Container (linux/amd64)", "Container (linux/arm64)"]
   vip-responder: [Go checks]
   webhook-test: [Go checks]
 
