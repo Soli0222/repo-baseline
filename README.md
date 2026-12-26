@@ -8,6 +8,8 @@
 
 `required_checks` に明記した public リポジトリに `baseline-protect-<branch>` を適用する。チェック名のリストは `main` を対象とし、`branch: master` と `checks` を明記すれば `master` を対象にできる。設定したブランチが実際の既定ブランチと一致しない場合はスキップする。保護対象への変更は PR と GitHub Actions の必須チェックを通し、squash merge のみを許可する。承認と最新化は不要、bypass・ブランチ削除・force push は禁止。別名の Ruleset には触れない。
 
+例外として、`actions_bypass` に列挙したリポジトリは GitHub Actions（`GITHUB_TOKEN`、App ID 15368）を常時 bypass にする。shared-workflows の `publish-chart` が Helm chart の版上げを既定ブランチへ直接 commit back するためで、chart を公開するリポジトリだけに限る。その代わり、これらのリポジトリでは `contents: write` を持つ workflow が既定ブランチへ直接 push できるため、PR で動く workflow には `contents: write` を与えない。列挙するのは `required_checks` に登録済みのリポジトリだけ。
+
 `required_checks` を変更する場合は、全 PR で走る一意なチェック名をリポジトリの Actions で確認する。`paths` 付きの workflow や release 用 job を必須にしない。
 
 description、homepage、topics、visibility、`has_*`、default branch、secrets は変更しない。`repo-baseline` topic や `required_checks` の登録を外しても、以前に適用した設定や Ruleset は削除しない。

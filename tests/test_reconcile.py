@@ -54,6 +54,15 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(self.config["security_and_analysis"], {
             "secret_scanning": "enabled", "secret_scanning_push_protection": "enabled"})
 
+    def test_actions_bypass_configuration(self):
+        self.assertIn("sui", self.config["actions_bypass"])
+        self.assertNotIn("diary-cli", self.config["actions_bypass"])
+        self.assertTrue(set(self.config["actions_bypass"]) <= set(self.config["required_checks"]))
+        raw = yaml.safe_load((ROOT / "baseline.yaml").read_text())
+        for value in (["not-registered"], ["sui", "sui"], "sui", [1]):
+            with self.subTest(value=value), self.assertRaises(r.ConfigError):
+                self.validate({**raw, "actions_bypass": value})
+
     def test_correct_repo_has_no_diff(self):
         self.assertEqual(r.diff(self.config, repository()), [])
 
@@ -225,6 +234,7 @@ class CLITests(unittest.TestCase):
                                 rulesets[rule_id] = {**rulesets[rule_id], **body}
                             payload = copy.deepcopy(rulesets[rule_id])
                             if method == "GET":
+                                payload.get("bypass_actors", []).reverse()
                                 payload["rules"].reverse()
                                 for rule in payload["rules"]:
                                     if rule["type"] == "required_status_checks":
@@ -404,6 +414,50 @@ class CLITests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("with differences: 0", result.stdout)
         self.assertEqual(self.writes(), [])
+
+    def test_actions_bypass_create_and_repeat(self):
+        self.repos = [repository("sui"), repository("summaly", default_branch="master")]
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("with differences: 2, errors: 0", result.stdout)
+        writes = self.writes()
+        self.assertEqual([(m, p) for m, p, _ in writes], [
+            ("POST", "/repos/Soli0222/sui/rulesets"), ("POST", "/repos/Soli0222/summaly/rulesets")])
+        for _, _, body in writes:
+            self.assertEqual(body["bypass_actors"], [
+                {"actor_id": 15368, "actor_type": "Integration", "bypass_mode": "always"}])
+        self.calls.clear()
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("with differences: 0, errors: 0", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_actions_bypass_drift_is_detected_and_fixed(self):
+        self.repos = [repository("sui"), repository("diary-cli")]
+        self.assertEqual(self.cli("--apply").returncode, 0)
+        # A different bypass mode on a listed repository, and a bypass on an unlisted one.
+        (sui,) = self.rulesets["sui"].values()
+        sui["bypass_actors"][0]["bypass_mode"] = "pull_request"
+        (diary,) = self.rulesets["diary-cli"].values()
+        diary["bypass_actors"] = [{"actor_id": 15368, "actor_type": "Integration", "bypass_mode": "always"}]
+
+        self.calls.clear()
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| sui | ruleset.baseline-protect-main | different | active on main | planned |", result.stdout)
+        self.assertIn("| diary-cli | ruleset.baseline-protect-main | different | active on main | planned |",
+                      result.stdout)
+        self.assertEqual(self.writes(), [])
+
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(sorted(p for _, p, _ in self.writes()), [
+            "/repos/Soli0222/diary-cli/rulesets/1", "/repos/Soli0222/sui/rulesets/1"])
+        self.assertEqual(self.rulesets["sui"][1]["bypass_actors"][0]["bypass_mode"], "always")
+        self.assertEqual(self.rulesets["diary-cli"][1]["bypass_actors"], [])
+        self.calls.clear()
+        result = self.cli()
+        self.assertIn("with differences: 0, errors: 0", result.stdout)
 
     def test_ruleset_skips_private_and_non_main(self):
         self.repos = [repository("shared-workflows", visibility="private"),

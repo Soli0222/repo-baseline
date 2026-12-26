@@ -49,6 +49,22 @@ required_checks:
   vip-responder: [Go checks]
   webhook-test: [Go checks]
 
+# required_checks の Ruleset に GitHub Actions（GITHUB_TOKEN）の bypass を付けるリポジトリ。
+# Helm chart の版上げを publish-chart が既定ブランチへ直接 commit back するため。
+actions_bypass:
+  - daypassed-bot
+  - emoji-bot-gateway
+  - emoji-renderer
+  - hokan
+  - mk-stream
+  - navidrome-curator
+  - note-tweet-connector
+  - rss-fetcher
+  - spotify-nowplaying
+  - spotify-reblend
+  - sui
+  - summaly
+
 # リポジトリ名ごとの例外。settings と security_and_analysis を上書きできる。
 overrides:
   mk-stream:
