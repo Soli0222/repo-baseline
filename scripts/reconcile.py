@@ -60,7 +60,7 @@ def validate_settings(value, where):
 
 def load_config(path=CONFIG):
     config = yaml.safe_load(Path(path).read_text())
-    keys = {"owner", "topic", "settings", "security_and_analysis", "required_checks", "overrides"}
+    keys = {"owner", "topic", "settings", "security_and_analysis", "required_checks", "actions_bypass", "overrides"}
     if not isinstance(config, dict) or set(config) - keys:
         raise ConfigError("baseline.yaml: unknown or missing top-level keys")
     for key in ("owner", "topic"):
@@ -92,6 +92,14 @@ def load_config(path=CONFIG):
             raise ConfigError(f"required_checks.{name}: non-empty list of unique check names required")
         required_checks[name] = entry
     config["required_checks"] = required_checks
+    actions_bypass = config.get("actions_bypass") or []
+    if (not isinstance(actions_bypass, list) or any(not isinstance(n, str) for n in actions_bypass)
+            or len(set(actions_bypass)) != len(actions_bypass)):
+        raise ConfigError("actions_bypass: list of unique repository names required")
+    unknown = sorted(set(actions_bypass) - set(required_checks))
+    if unknown:
+        raise ConfigError(f"actions_bypass: not in required_checks: {', '.join(unknown)}")
+    config["actions_bypass"] = actions_bypass
     overrides = config.get("overrides") or {}
     if not isinstance(overrides, dict):
         raise ConfigError("overrides: mapping required")
@@ -222,12 +230,14 @@ def verify_update(github, path, matches):
     return False
 
 
-def branch_ruleset(branch, contexts):
+def branch_ruleset(branch, contexts, actions_bypass=False):
+    # GITHUB_TOKEN acts as the GitHub Actions app, so this lets workflows commit back to the branch.
+    bypass = [{"actor_id": GITHUB_ACTIONS_APP, "actor_type": "Integration", "bypass_mode": "always"}]
     return {
         "name": f"baseline-protect-{branch}",
         "target": "branch",
         "enforcement": "active",
-        "bypass_actors": [],
+        "bypass_actors": bypass if actions_bypass else [],
         "conditions": {"ref_name": {"include": [f"refs/heads/{branch}"], "exclude": []}},
         "rules": [
             {"type": "deletion"},
@@ -266,7 +276,10 @@ def ruleset_state(ruleset):
         rules.append((kind, parameters))
     return (
         ruleset["name"], ruleset["target"], ruleset["enforcement"],
-        ruleset.get("bypass_actors", []), ruleset.get("conditions"),
+        sorted(({k: actor.get(k) for k in ("actor_id", "actor_type", "bypass_mode")}
+                for actor in ruleset.get("bypass_actors", [])),
+               key=lambda actor: (str(actor["actor_type"]), str(actor["actor_id"]))),
+        ruleset.get("conditions"),
         sorted(rules, key=lambda rule: rule[0]),
     )
 
@@ -355,7 +368,7 @@ def main(argv=None):
             entry = config["required_checks"].get(name)
             if entry:
                 branch = entry["branch"]
-                wanted = branch_ruleset(branch, entry["checks"])
+                wanted = branch_ruleset(branch, entry["checks"], name in config["actions_bypass"])
                 field = f"ruleset.{wanted['name']}"
                 if repo.get("visibility") != "public":
                     lines.append(f"| {name} | {field} | - | - | skipped: non-public repository |")
