@@ -54,12 +54,10 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(self.config["security_and_analysis"], {
             "secret_scanning": "enabled", "secret_scanning_push_protection": "enabled"})
 
-    def test_actions_bypass_configuration(self):
-        self.assertIn("sui", self.config["actions_bypass"])
-        self.assertNotIn("diary-cli", self.config["actions_bypass"])
-        self.assertTrue(set(self.config["actions_bypass"]) <= set(self.config["required_checks"]))
+    def test_actions_bypass_is_not_supported(self):
+        self.assertNotIn("actions_bypass", self.config)
         raw = yaml.safe_load((ROOT / "baseline.yaml").read_text())
-        for value in (["not-registered"], ["sui", "sui"], "sui", [1]):
+        for value in ([], ["sui"]):
             with self.subTest(value=value), self.assertRaises(r.ConfigError):
                 self.validate({**raw, "actions_bypass": value})
 
@@ -415,7 +413,7 @@ class CLITests(unittest.TestCase):
         self.assertIn("with differences: 0", result.stdout)
         self.assertEqual(self.writes(), [])
 
-    def test_actions_bypass_create_and_repeat(self):
+    def test_chart_rulesets_never_allow_bypass(self):
         self.repos = [repository("sui"), repository("summaly", default_branch="master")]
         result = self.cli("--apply")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -424,20 +422,18 @@ class CLITests(unittest.TestCase):
         self.assertEqual([(m, p) for m, p, _ in writes], [
             ("POST", "/repos/Soli0222/sui/rulesets"), ("POST", "/repos/Soli0222/summaly/rulesets")])
         for _, _, body in writes:
-            self.assertEqual(body["bypass_actors"], [
-                {"actor_id": 15368, "actor_type": "Integration", "bypass_mode": "always"}])
+            self.assertEqual(body["bypass_actors"], [])
         self.calls.clear()
         result = self.cli("--apply")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("with differences: 0, errors: 0", result.stdout)
         self.assertEqual(self.writes(), [])
 
-    def test_actions_bypass_drift_is_detected_and_fixed(self):
+    def test_bypass_drift_is_detected_and_removed(self):
         self.repos = [repository("sui"), repository("diary-cli")]
         self.assertEqual(self.cli("--apply").returncode, 0)
-        # A different bypass mode on a listed repository, and a bypass on an unlisted one.
         (sui,) = self.rulesets["sui"].values()
-        sui["bypass_actors"][0]["bypass_mode"] = "pull_request"
+        sui["bypass_actors"] = [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]
         (diary,) = self.rulesets["diary-cli"].values()
         diary["bypass_actors"] = [{"actor_id": 15368, "actor_type": "Integration", "bypass_mode": "always"}]
 
@@ -453,7 +449,7 @@ class CLITests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(sorted(p for _, p, _ in self.writes()), [
             "/repos/Soli0222/diary-cli/rulesets/1", "/repos/Soli0222/sui/rulesets/1"])
-        self.assertEqual(self.rulesets["sui"][1]["bypass_actors"][0]["bypass_mode"], "always")
+        self.assertEqual(self.rulesets["sui"][1]["bypass_actors"], [])
         self.assertEqual(self.rulesets["diary-cli"][1]["bypass_actors"], [])
         self.calls.clear()
         result = self.cli()
