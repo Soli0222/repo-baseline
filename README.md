@@ -108,6 +108,8 @@ gh variable set RENOVATE_ENABLED -R Soli0222/repo-baseline --body true
 
 旧 workflow の削除前に始まった run は、削除をマージしても止まらない。切り替え時は既存 run の終了を待つか、明示的にキャンセルしてから apply する。
 
+新規リポジトリ用の Renovate preset は `default.json`。`"extends": ["github>Soli0222/repo-baseline"]` で recommended 設定と Dependency Dashboard を取り込める。既存20件の設定は変更しない。
+
 ## release の集中管理
 
 release App の `RELEASE_CLIENT_ID` / `RELEASE_PRIVATE_KEY` をこのリポジトリだけに登録する。権限は Contents / Issues / Pull requests の write、Checks / Commit statuses の read。App は所有リポジトリ全体にインストールする。
