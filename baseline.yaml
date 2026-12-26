@@ -23,10 +23,12 @@ required_checks:
   daypassed-bot: [test]
   diary-cli: [lint, test, build]
   emoji-bot-gateway: [Test, Lint & Type Check, Build, Docker Build]
+  emoji-renderer: [CI required]
   hokan: [CI required]
   mf-account-reloader: [CI required]
   mk-stream: [test]
   pgroonga-cnpg: [prepare, CNPG E2E (arm64), CNPG E2E (amd64)]
+  pke: [CI required]
   rss-fetcher: [test]
   shared-workflows:
     - actionlint
@@ -39,6 +41,8 @@ required_checks:
   spotify-playlist-cli: [lint, test, build]
   spotify-reblend: [test, "Container (linux/amd64)", "Container (linux/arm64)"]
   sui: [CI required]
+  vip-responder: [Go checks]
+  webhook-test: [Go checks]
 
 # リポジトリ名ごとの例外。settings と security_and_analysis を上書きできる。
 overrides:
