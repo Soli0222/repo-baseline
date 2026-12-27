@@ -1,0 +1,69 @@
+{
+  "id": 30567669,
+  "name": "baseline-protect-master",
+  "target": "branch",
+  "source_type": "Repository",
+  "source": "Soli0222/summaly",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "exclude": [],
+      "include": [
+        "refs/heads/master"
+      ]
+    }
+  },
+  "rules": [
+    {
+      "type": "deletion"
+    },
+    {
+      "type": "non_fast_forward"
+    },
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 0,
+        "dismiss_stale_reviews_on_push": false,
+        "required_reviewers": [],
+        "require_code_owner_review": false,
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": false,
+        "require_extra_approval_for_unattributed_changes": true,
+        "allowed_merge_methods": [
+          "squash"
+        ]
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          {
+            "context": "test",
+            "integration_id": 15368
+          },
+          {
+            "context": "summaly-lint",
+            "integration_id": 15368
+          },
+          {
+            "context": "Container (linux/amd64)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Container (linux/arm64)",
+            "integration_id": 15368
+          }
+        ]
+      }
+    }
+  ],
+  "node_id": "RRS_lACqUmVwb3NpdG9yec46isyDzgHSbPU",
+  "created_at": "2026-12-26T16:01:57.324Z",
+  "updated_at": "2026-12-26T16:01:57.381Z",
+  "bypass_actors": [],
+  "current_user_can_bypass": "never"
+}

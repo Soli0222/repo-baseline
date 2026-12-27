@@ -92,12 +92,20 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(r.diff(self.config, repo), [])
 
     def test_security_exceptions(self):
-        self.assertEqual(set(self.config["overrides"]), {"mk-stream", "spotify-nowplaying"})
-        for name in self.config["overrides"]:
+        self.assertEqual(set(self.config["overrides"]), {"mk-stream", "spotify-nowplaying", "summaly"})
+        self.assertEqual(r.desired(self.config, repository("summaly"))[1], self.config["security_and_analysis"])
+        for name in ("mk-stream", "spotify-nowplaying"):
             with self.subTest(name=name):
                 desired = r.desired(self.config, repository(name))[1]
                 self.assertEqual(desired, {
                     "secret_scanning": "disabled", "secret_scanning_push_protection": "disabled"})
+
+    def test_merge_methods_follow_effective_settings(self):
+        self.assertEqual(r.merge_methods(r.desired(self.config, repository("summaly"))[0]), ["merge", "squash"])
+        self.assertEqual(r.merge_methods(r.desired(self.config, repository("diary-cli"))[0]), ["squash"])
+        self.assertEqual(r.patch_body(r.diff(self.config, repository("summaly"))), {"allow_merge_commit": True})
+        with self.assertRaises(r.ConfigError):
+            self.validate({**self.config, "overrides": {"summaly": {"allow_squash_merge": False}}})
 
     def test_unknown_security_is_reported(self):
         changes = r.diff(self.config, repository(security_and_analysis=None))
@@ -238,6 +246,7 @@ class CLITests(unittest.TestCase):
                                     if rule["type"] == "required_status_checks":
                                         rule["parameters"]["required_status_checks"].reverse()
                                     elif rule["type"] == "pull_request":
+                                        rule["parameters"].get("allowed_merge_methods", []).reverse()
                                         rule["parameters"].setdefault("required_reviewers", [])
                                         rule["parameters"].setdefault(
                                             "require_extra_approval_for_unattributed_changes", True)
@@ -395,7 +404,7 @@ class CLITests(unittest.TestCase):
         self.assertEqual(self.writes(), [])
 
     def test_explicit_master_ruleset_create_and_repeat(self):
-        self.repos = [repository("summaly", default_branch="master")]
+        self.repos = [repository("summaly", default_branch="master", allow_merge_commit=True)]
         result = self.cli("--apply")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("| summaly | ruleset.baseline-protect-master | missing | active on master | verified |",
@@ -403,6 +412,8 @@ class CLITests(unittest.TestCase):
         [(method, path, body)] = self.writes()
         self.assertEqual((method, path), ("POST", "/repos/Soli0222/summaly/rulesets"))
         self.assertEqual(body["conditions"]["ref_name"]["include"], ["refs/heads/master"])
+        reviews = next(rule["parameters"] for rule in body["rules"] if rule["type"] == "pull_request")
+        self.assertEqual(reviews["allowed_merge_methods"], ["merge", "squash"])
         statuses = next(rule["parameters"] for rule in body["rules"] if rule["type"] == "required_status_checks")
         self.assertCountEqual(statuses["required_status_checks"], [
             {"context": name, "integration_id": 15368}
@@ -414,7 +425,7 @@ class CLITests(unittest.TestCase):
         self.assertEqual(self.writes(), [])
 
     def test_chart_rulesets_never_allow_bypass(self):
-        self.repos = [repository("sui"), repository("summaly", default_branch="master")]
+        self.repos = [repository("sui"), repository("summaly", default_branch="master", allow_merge_commit=True)]
         result = self.cli("--apply")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("with differences: 2, errors: 0", result.stdout)
@@ -427,6 +438,46 @@ class CLITests(unittest.TestCase):
         result = self.cli("--apply")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("with differences: 0, errors: 0", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_summaly_live_ruleset_allows_merge_commits_and_converges(self):
+        # The ruleset as GitHub returned it before this change: squash only.
+        live = json.loads((ROOT / "tests" / "fixtures" / "summaly-ruleset.json").read_text())
+        self.repos = [repository("summaly", default_branch="master")]
+        self.rulesets["summaly"] = {live["id"]: copy.deepcopy(live)}
+        path = f"/repos/Soli0222/summaly/rulesets/{live['id']}"
+
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| summaly | allow_merge_commit | false | true | planned |", result.stdout)
+        self.assertIn("| summaly | ruleset.baseline-protect-master | different | active on master | planned |",
+                      result.stdout)
+        self.assertEqual(self.writes(), [])
+
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        writes = self.writes()
+        self.assertEqual([(m, p) for m, p, _ in writes], [("PATCH", "/repos/Soli0222/summaly"), ("PUT", path)])
+        self.assertEqual(writes[0][2], {"allow_merge_commit": True})
+        reviews = next(rule["parameters"] for rule in writes[1][2]["rules"] if rule["type"] == "pull_request")
+        self.assertEqual(reviews["allowed_merge_methods"], ["merge", "squash"])
+        stored = self.rulesets["summaly"][live["id"]]
+        self.assertEqual(stored["bypass_actors"], [])
+        self.assertEqual({rule["type"] for rule in stored["rules"]}, {rule["type"] for rule in live["rules"]})
+
+        self.calls.clear()
+        result = self.cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("with differences: 0, errors: 0", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+        # Reverting the ruleset to squash only is reported again.
+        reviews = next(rule["parameters"] for rule in stored["rules"] if rule["type"] == "pull_request")
+        reviews["allowed_merge_methods"] = ["squash"]
+        self.calls.clear()
+        result = self.cli()
+        self.assertIn("| summaly | ruleset.baseline-protect-master | different | active on master | planned |",
+                      result.stdout)
         self.assertEqual(self.writes(), [])
 
     def test_bypass_drift_is_detected_and_removed(self):
@@ -458,7 +509,7 @@ class CLITests(unittest.TestCase):
     def test_ruleset_skips_private_and_non_main(self):
         self.repos = [repository("shared-workflows", visibility="private"),
                       repository("diary-cli", default_branch="master"),
-                      repository("summaly", default_branch="main")]
+                      repository("summaly", default_branch="main", allow_merge_commit=True)]
         result = self.cli("--apply")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("skipped: non-public repository", result.stdout)

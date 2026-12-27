@@ -33,6 +33,8 @@ SETTINGS = {
 SECURITY = {"secret_scanning", "secret_scanning_push_protection"}
 UNKNOWN = object()
 GITHUB_ACTIONS_APP = 15368
+# Repository setting -> ruleset merge method. Listed in the order GitHub returns them.
+MERGE_METHODS = {"allow_merge_commit": "merge", "allow_squash_merge": "squash", "allow_rebase_merge": "rebase"}
 
 
 class ConfigError(ValueError):
@@ -100,6 +102,9 @@ def load_config(path=CONFIG):
             raise ConfigError("overrides: invalid repository name")
         validate_settings(value, f"overrides.{name}")
     config["overrides"] = overrides
+    for name in {*overrides, *required_checks}:
+        if not merge_methods(desired(config, {"name": name})[0]):
+            raise ConfigError(f"{name}: at least one merge method must be allowed")
     return config
 
 
@@ -112,6 +117,11 @@ def desired(config, repo):
     if repo.get("visibility") == "public":
         security = {**config.get("security_and_analysis", {}), **override.get("security_and_analysis", {})}
     return settings, security
+
+
+def merge_methods(settings):
+    """Ruleset merge methods matching a repository's allow_* settings."""
+    return [method for key, method in MERGE_METHODS.items() if settings.get(key)]
 
 
 def current_security(repo, key):
@@ -222,7 +232,7 @@ def verify_update(github, path, matches):
     return False
 
 
-def branch_ruleset(branch, contexts):
+def branch_ruleset(branch, contexts, methods=("squash",)):
     return {
         "name": f"baseline-protect-{branch}",
         "target": "branch",
@@ -233,7 +243,7 @@ def branch_ruleset(branch, contexts):
             {"type": "deletion"},
             {"type": "non_fast_forward"},
             {"type": "pull_request", "parameters": {
-                "allowed_merge_methods": ["squash"],
+                "allowed_merge_methods": list(methods),
                 "required_approving_review_count": 0,
                 "require_code_owner_review": False,
                 "dismiss_stale_reviews_on_push": False,
@@ -259,6 +269,7 @@ def ruleset_state(ruleset):
         if kind == "pull_request":
             parameters.setdefault("required_reviewers", [])
             parameters.setdefault("require_extra_approval_for_unattributed_changes", True)
+            parameters["allowed_merge_methods"] = sorted(parameters.get("allowed_merge_methods") or [])
         elif kind == "required_status_checks":
             parameters.setdefault("do_not_enforce_on_create", False)
             parameters["required_status_checks"] = sorted(
@@ -358,7 +369,7 @@ def main(argv=None):
             entry = config["required_checks"].get(name)
             if entry:
                 branch = entry["branch"]
-                wanted = branch_ruleset(branch, entry["checks"])
+                wanted = branch_ruleset(branch, entry["checks"], merge_methods(desired(config, repo)[0]))
                 field = f"ruleset.{wanted['name']}"
                 if repo.get("visibility") != "public":
                     lines.append(f"| {name} | {field} | - | - | skipped: non-public repository |")
