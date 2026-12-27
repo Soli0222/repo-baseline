@@ -10,6 +10,11 @@ on:
         type: choice
         options: [pilot, all]
         default: pilot
+      repository:
+        description: Single managed repository to target (e.g. summaly). Empty uses the scope.
+        required: false
+        type: string
+        default: ''
       mode:
         description: Operation
         type: choice
@@ -53,7 +58,13 @@ jobs:
           RELEASE_APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
           SCOPE: ${{ github.event_name == 'schedule' && 'all' || inputs.scope }}
           MODE: ${{ github.event_name == 'schedule' && 'apply' || inputs.mode }}
+          REPOSITORY: ${{ github.event_name == 'schedule' && '' || inputs.repository }}
         run: |
-          args=(merge --scope "$SCOPE")
+          args=(merge)
+          if [[ -n "$REPOSITORY" ]]; then
+            args+=(--repository "$REPOSITORY")
+          else
+            args+=(--scope "$SCOPE")
+          fi
           if [[ "$MODE" == "apply" ]]; then args+=(--apply); fi
           python scripts/releases.py "${args[@]}"

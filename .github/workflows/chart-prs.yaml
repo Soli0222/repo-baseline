@@ -1,8 +1,8 @@
 name: Central Chart Version PRs
 
+# 緊急リカバリ用の手動実行のみ。通常のリリースでは Release PR が
+# chart の patch version を同時に採番するため、定期実行は不要。
 on:
-  schedule:
-    - cron: '23,53 * * * *'
   workflow_dispatch:
     inputs:
       scope:
@@ -10,6 +10,11 @@ on:
         type: choice
         options: [pilot, all]
         default: pilot
+      repository:
+        description: Single managed repository to target (e.g. summaly). Empty uses the scope.
+        required: false
+        type: string
+        default: ''
       mode:
         description: Operation
         type: choice
@@ -25,7 +30,7 @@ concurrency:
 
 jobs:
   chart-prs:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.RELEASE_ENABLED == 'true')
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -52,10 +57,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           RELEASE_APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
-          SCOPE: ${{ github.event_name == 'schedule' && 'all' || inputs.scope }}
-          MODE: ${{ github.event_name == 'schedule' && 'apply' || inputs.mode }}
+          SCOPE: ${{ inputs.scope }}
+          MODE: ${{ inputs.mode }}
+          REPOSITORY: ${{ inputs.repository }}
         run: |
-          args=(--scope "$SCOPE")
+          args=()
+          if [[ -n "$REPOSITORY" ]]; then
+            args+=(--repository "$REPOSITORY")
+          else
+            args+=(--scope "$SCOPE")
+          fi
           if [[ "$MODE" == "apply" ]]; then args+=(--apply); fi
           python scripts/chart_prs.py prs "${args[@]}"
           python scripts/chart_prs.py merge "${args[@]}"

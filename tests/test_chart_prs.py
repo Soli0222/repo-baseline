@@ -486,6 +486,28 @@ class CliTest(unittest.TestCase):
         self.assertTrue(any(path.endswith("/git/ref/heads/master") for _, path in requests))
         self.assertEqual(github.writes, [])
 
+    def test_main_targets_a_single_repository_and_rejects_unknown_names(self):
+        repo = {"name": "summaly", "owner": {"login": "Soli0222"}, "topics": ["repo-baseline"],
+                "visibility": "public", "default_branch": "master"}
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "fixture", "RELEASE_APP_SLUG": "release-app"}), \
+             patch.object(chart_prs, "target_repositories", return_value=[
+                 {"name": "emoji-renderer", "owner": {"login": "Soli0222"}, "topics": ["repo-baseline"],
+                  "visibility": "public", "default_branch": "main"}, repo]), \
+             patch.object(chart_prs.GitHub, "request", side_effect=[
+                 (repo, {}), ({"object": {"sha": "base"}}, {})]), \
+             patch.object(chart_prs, "discover", return_value=None) as discover, \
+             patch.object(chart_prs, "write_report") as report:
+            self.assertEqual(chart_prs.main(["prs", "--repository", "summaly"]), 0)
+            discover.assert_called_once()
+            self.assertIn("Soli0222/summaly", "\n".join(report.call_args.args[0]))
+            for repository in ("unknown", "bad name", "summaly/../x"):
+                with self.subTest(repository=repository), \
+                     self.assertRaisesRegex(chart_prs.ConfigError, "repository"):
+                    chart_prs.main(["prs", "--repository", repository])
+            with self.assertRaisesRegex(chart_prs.ConfigError, "cannot be combined"):
+                chart_prs.main(["prs", "--scope", "all", "--repository", "summaly"])
+            self.assertEqual(discover.call_count, 1)
+
     def test_main_refreshes_archive_state_and_processes_opted_in_master(self):
         repo = {"name": "emoji-renderer", "owner": {"login": "Soli0222"}, "topics": ["repo-baseline"],
                 "visibility": "public", "default_branch": "master"}

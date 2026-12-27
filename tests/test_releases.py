@@ -1,8 +1,11 @@
 import base64
+import contextlib
 from copy import deepcopy
+import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -137,6 +140,41 @@ class ReleasesTest(unittest.TestCase):
                     with self.assertRaises(urllib.error.HTTPError):
                         releases.content(Fake({}), "/repos/o/r/contents/config", "main")
 
+    def test_select_repositories_scope_and_single_repository(self):
+        repos = [{"name": "emoji-renderer"}, {"name": "summaly"}]
+        self.assertEqual(releases.select_repositories(repos, None, None), [repos[0]])
+        self.assertEqual(releases.select_repositories(repos, "pilot", None), [repos[0]])
+        self.assertEqual(releases.select_repositories(repos, "all", None), repos)
+        self.assertEqual(releases.select_repositories(repos, None, "summaly"), [repos[1]])
+
+    def test_select_repositories_rejects_invalid_and_unmanaged_names(self):
+        repos = [{"name": "emoji-renderer"}, {"name": "summaly"}]
+        for repository in ("summaly/../x", "sp ace", "emoji renderer", "unknown", ""):
+            with self.subTest(repository=repository), self.assertRaisesRegex(releases.ConfigError, "repository"):
+                releases.select_repositories(repos, None, repository)
+        with self.assertRaisesRegex(releases.ConfigError, "cannot be combined"):
+            releases.select_repositories(repos, "all", "summaly")
+
+    def test_prs_output_parses_the_last_json_line(self):
+        output = releases.prs_output('noise\n{"repository":"o/r"}\n')
+        self.assertEqual(output, {"repository": "o/r"})
+        self.assertEqual(releases.prs_output(""), {})
+        for stdout in ('not json\n', '{"repository": "o/r"}\ntail\n'):
+            with self.assertRaises(releases.ConfigError):
+                releases.prs_output(stdout)
+
+    def test_prs_summary_reports_candidates_and_chart_bumps(self):
+        charts = [{"branch": "release-please--branches--master", "path": "charts/summaly/Chart.yaml",
+                   "from": "0.4.1", "to": "0.4.2"}]
+        self.assertEqual(
+            releases.prs_summary({"candidates": [{}, {}], "charts": charts}, False),
+            "2 release PR candidate(s); chart version bump planned: charts/summaly/Chart.yaml 0.4.1 -> 0.4.2")
+        self.assertEqual(releases.prs_summary({"candidates": []}, False), "no release PR candidates")
+        self.assertEqual(
+            releases.prs_summary({"pullRequests": [12, 13], "charts": charts}, True),
+            "release PRs #12, #13; chart version bump: charts/summaly/Chart.yaml 0.4.1 -> 0.4.2")
+        self.assertEqual(releases.prs_summary({"pullRequests": []}, True), "no release PR changes")
+
     def test_main_uses_live_default_branch_and_skips_missing_config(self):
         repo = {"name": "emoji-renderer", "owner": {"login": "Soli0222"},
                 "topics": ["repo-baseline"], "default_branch": "master"}
@@ -144,10 +182,48 @@ class ReleasesTest(unittest.TestCase):
              patch.object(releases, "target_repositories", return_value=[repo]), \
              patch.object(releases.GitHub, "request", return_value=(repo, {})), \
              patch.object(releases, "content", return_value="{}"), \
-             patch.object(releases.subprocess, "run") as run, \
-             patch.object(releases, "write_report"):
+             patch.object(releases.subprocess, "run", return_value=subprocess.CompletedProcess(
+                 [], 0, stdout='{"repository":"Soli0222/emoji-renderer","candidates":[],"charts":[]}\n', stderr="")) as run, \
+             patch.object(releases, "write_report") as report:
             self.assertEqual(releases.main(["prs"]), 0)
             self.assertEqual(run.call_args.args[0][-4:], ["Soli0222", "emoji-renderer", "master", "dry-run"])
+            self.assertIn("no release PR candidates", "\n".join(report.call_args.args[0]))
+
+    def test_main_targets_a_single_repository(self):
+        repo = {"name": "summaly", "owner": {"login": "Soli0222"},
+                "topics": ["repo-baseline"], "default_branch": "master"}
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "test"}), \
+             patch.object(releases, "target_repositories",
+                          return_value=[{"name": "emoji-renderer", "owner": {"login": "Soli0222"},
+                                         "topics": ["repo-baseline"], "default_branch": "main"}, repo]), \
+             patch.object(releases.GitHub, "request", return_value=(repo, {})), \
+             patch.object(releases, "content", return_value="{}"), \
+             patch.object(releases.subprocess, "run", return_value=subprocess.CompletedProcess(
+                 [], 0, stdout='{"repository":"Soli0222/summaly","candidates":[],"charts":[]}\n', stderr="")) as run, \
+             patch.object(releases, "write_report") as report:
+            self.assertEqual(releases.main(["prs", "--repository", "summaly"]), 0)
+            self.assertEqual(run.call_args.args[0][-4:], ["Soli0222", "summaly", "master", "dry-run"])
+            self.assertIn("summaly", "\n".join(report.call_args.args[0]))
+            for argv in (["prs", "--repository", "unknown"], ["prs", "--repository", "bad name"],
+                         ["prs", "--scope", "all", "--repository", "summaly"]):
+                with self.subTest(argv=argv), self.assertRaisesRegex(releases.ConfigError, "repository"):
+                    releases.main(argv)
+            run.assert_called_once()
+
+    def test_main_reports_node_failures_with_script_output(self):
+        repo = {"name": "emoji-renderer", "owner": {"login": "Soli0222"},
+                "topics": ["repo-baseline"], "default_branch": "main"}
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "test"}), \
+             patch.object(releases, "target_repositories", return_value=[repo]), \
+             patch.object(releases.GitHub, "request", return_value=(repo, {})), \
+             patch.object(releases, "content", return_value="{}"), \
+             patch.object(releases.subprocess, "run", return_value=subprocess.CompletedProcess(
+                 [], 1, stdout="", stderr="node boom\n")) as run, \
+             patch.object(releases, "write_report"):
+            with contextlib.redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(releases.main(["prs"]), 1)
+                self.assertIn("node boom", errors.getvalue())
+            run.assert_called_once()
 
     def test_main_apply_blocker_never_writes(self):
         repo = {"name": "emoji-renderer", "owner": {"login": "Soli0222"},
