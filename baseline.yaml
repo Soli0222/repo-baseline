@@ -59,3 +59,6 @@ overrides:
     security_and_analysis:
       secret_scanning: disabled
       secret_scanning_push_protection: disabled
+  # upstream (misskey-dev/summaly) の取り込みは、upstream を親に残すためマージコミットで行う。
+  summaly:
+    allow_merge_commit: true
