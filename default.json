@@ -9,7 +9,16 @@
   "semanticCommits": "enabled",
   "prCreation": "immediate",
   "rebaseWhen": "auto",
+  "automerge": true,
+  "automergeType": "pr",
+  "platformAutomerge": true,
   "packageRules": [
+    {
+      "description": "Major updates are reviewed manually",
+      "matchUpdateTypes": ["major"],
+      "automerge": false,
+      "addLabels": ["major-update"]
+    },
     {
       "matchDatasources": ["go"],
       "minimumReleaseAge": "3 days",

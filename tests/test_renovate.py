@@ -14,7 +14,8 @@ class RenovateTests(unittest.TestCase):
         config = json.loads((ROOT / "default.json").read_text())
         self.assertIn("security:minimumReleaseAgeNpm", config["extends"])
         self.assertIsNone(config["vulnerabilityAlerts"]["minimumReleaseAge"])
-        rules = {tuple(rule["matchDatasources"]): rule for rule in config["packageRules"]}
+        rules = {tuple(rule["matchDatasources"]): rule
+                 for rule in config["packageRules"] if "matchDatasources" in rule}
         for datasources in (("go",), ("github-tags", "github-releases"), ("docker",)):
             with self.subTest(datasources=datasources):
                 rule = rules[datasources]
@@ -35,13 +36,18 @@ class RenovateTests(unittest.TestCase):
         self.assertEqual(config["prCreation"], "immediate")
         self.assertEqual(config["rebaseWhen"], "auto")
 
-    def test_default_preset_defers_automerge_until_repos_are_slimmed(self):
-        # automerge 系キーは各リポジトリの renovate.json5 スリム化後に追加する。
-        # 先に追加すると、リポジトリ側の per-manager automerge: true が major 制御を後勝ちで上書きする。
+    def test_default_preset_automerges_non_major_and_holds_major_for_review(self):
         config = json.loads((ROOT / "default.json").read_text())
-        for key in ("automerge", "automergeType", "platformAutomerge"):
-            self.assertNotIn(key, config)
-        for rule in config["packageRules"]:
+        self.assertIs(config["automerge"], True)
+        self.assertEqual(config["automergeType"], "pr")
+        self.assertIs(config["platformAutomerge"], True)
+        # major は手動レビュー: packageRules の先頭で automerge を無効化しラベルを付ける。
+        # 以降の cooldown ルールが automerge を上書きしないことも確認する。
+        major = config["packageRules"][0]
+        self.assertEqual(major["matchUpdateTypes"], ["major"])
+        self.assertIs(major["automerge"], False)
+        self.assertEqual(major["addLabels"], ["major-update"])
+        for rule in config["packageRules"][1:]:
             self.assertNotIn("automerge", rule)
             self.assertNotIn("matchUpdateTypes", rule)
 
