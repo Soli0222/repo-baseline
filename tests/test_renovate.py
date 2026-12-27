@@ -23,6 +23,28 @@ class RenovateTests(unittest.TestCase):
         self.assertEqual(rules[("github-tags", "github-releases")]["matchManagers"], ["github-actions"])
         self.assertEqual(rules[("docker",)]["minimumReleaseAgeBehaviour"], "timestamp-optional")
 
+    def test_default_preset_shares_common_repository_settings(self):
+        config = json.loads((ROOT / "default.json").read_text())
+        self.assertEqual(config["dependencyDashboard"], {"enabled": True})
+        self.assertEqual(
+            config["vulnerabilityAlerts"], {"minimumReleaseAge": None, "labels": ["security"]})
+        self.assertIs(config["pinDigests"], False)
+        self.assertEqual(config["timezone"], "Asia/Tokyo")
+        self.assertEqual(config["assignees"], ["Soli0222"])
+        self.assertEqual(config["semanticCommits"], "enabled")
+        self.assertEqual(config["prCreation"], "immediate")
+        self.assertEqual(config["rebaseWhen"], "auto")
+
+    def test_default_preset_defers_automerge_until_repos_are_slimmed(self):
+        # automerge 系キーは各リポジトリの renovate.json5 スリム化後に追加する。
+        # 先に追加すると、リポジトリ側の per-manager automerge: true が major 制御を後勝ちで上書きする。
+        config = json.loads((ROOT / "default.json").read_text())
+        for key in ("automerge", "automergeType", "platformAutomerge"):
+            self.assertNotIn(key, config)
+        for rule in config["packageRules"]:
+            self.assertNotIn("automerge", rule)
+            self.assertNotIn("matchUpdateTypes", rule)
+
     def test_global_selection_contract(self):
         config = json.loads((ROOT / "renovate-global.json").read_text())
         self.assertEqual(config["platform"], "github")

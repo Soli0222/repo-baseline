@@ -114,7 +114,7 @@ gh variable set RENOVATE_ENABLED -R Soli0222/repo-baseline --body true
 
 旧 workflow の削除前に始まった run は、削除をマージしても止まらない。切り替え時は既存 run の終了を待つか、明示的にキャンセルしてから apply する。
 
-共通の Renovate preset は `default.json`。`"extends": ["github>Soli0222/repo-baseline"]` で recommended 設定、Dependency Dashboard、npm・Go モジュール・GitHub Actions・Docker の3日待機を取り込める。npm は Renovate の `security:minimumReleaseAgeNpm` を使う。Docker は公開日時が取得できる更新のみ待機し、GitHub の脆弱性アラートに対する修正 PR は待機対象外。この preset を継承しない既存リポジトリの設定は変更しない。
+共通の Renovate preset は `default.json`。`"extends": ["github>Soli0222/repo-baseline"]` で recommended 設定、Dependency Dashboard、脆弱性アラート PR への `security` ラベル、共通運用設定（`pinDigests`・`timezone`・`assignees`・`semanticCommits`・`prCreation`・`rebaseWhen`）、npm・Go モジュール・GitHub Actions・Docker の3日待機を取り込める。npm は Renovate の `security:minimumReleaseAgeNpm` を使う。Docker は公開日時が取得できる更新のみ待機し、GitHub の脆弱性アラートに対する修正 PR は待機対象外。この preset を継承しない既存リポジトリの設定は変更しない。
 
 ## release の集中管理
 

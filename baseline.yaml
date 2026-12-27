@@ -4,7 +4,7 @@ owner: Soli0222
 topic: repo-baseline
 
 settings:
-  allow_auto_merge: false
+  allow_auto_merge: true
   allow_merge_commit: false
   allow_rebase_merge: false
   allow_squash_merge: true
@@ -62,3 +62,6 @@ overrides:
   # upstream (misskey-dev/summaly) の取り込みは、upstream を親に残すためマージコミットで行う。
   summaly:
     allow_merge_commit: true
+  # pke は Flux/Terraform/Ansible 経由で生クラスターに反映されるため、マージは手動のまま維持する。
+  pke:
+    allow_auto_merge: false

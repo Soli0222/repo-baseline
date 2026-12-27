@@ -21,7 +21,7 @@ def repository(name="example", **updates):
     repo = {
         "name": name, "owner": {"login": "Soli0222"}, "archived": False,
         "topics": ["repo-baseline"], "visibility": "public", "default_branch": "main",
-        "allow_auto_merge": False, "allow_merge_commit": False,
+        "allow_auto_merge": True, "allow_merge_commit": False,
         "allow_rebase_merge": False, "allow_squash_merge": True,
         "allow_update_branch": False, "delete_branch_on_merge": True,
         "squash_merge_commit_message": "COMMIT_MESSAGES",
@@ -46,7 +46,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_exact_baseline(self):
         self.assertEqual(self.config["settings"], {
-            "allow_auto_merge": False, "allow_merge_commit": False,
+            "allow_auto_merge": True, "allow_merge_commit": False,
             "allow_rebase_merge": False, "allow_squash_merge": True,
             "allow_update_branch": False, "delete_branch_on_merge": True,
             "squash_merge_commit_message": "COMMIT_MESSAGES",
@@ -92,7 +92,8 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(r.diff(self.config, repo), [])
 
     def test_security_exceptions(self):
-        self.assertEqual(set(self.config["overrides"]), {"mk-stream", "spotify-nowplaying", "summaly"})
+        self.assertEqual(
+            set(self.config["overrides"]), {"mk-stream", "spotify-nowplaying", "summaly", "pke"})
         self.assertEqual(r.desired(self.config, repository("summaly"))[1], self.config["security_and_analysis"])
         for name in ("mk-stream", "spotify-nowplaying"):
             with self.subTest(name=name):
@@ -106,6 +107,18 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(r.patch_body(r.diff(self.config, repository("summaly"))), {"allow_merge_commit": True})
         with self.assertRaises(r.ConfigError):
             self.validate({**self.config, "overrides": {"summaly": {"allow_squash_merge": False}}})
+
+    def test_auto_merge_enabled_with_pke_override(self):
+        # 標準リポジトリは allow_auto_merge が基準値どおり true になり、pke だけ手動維持の false が残る。
+        self.assertEqual(r.diff(self.config, repository()), [])
+        self.assertIs(r.desired(self.config, repository("pke"))[0]["allow_auto_merge"], False)
+        self.assertEqual(
+            r.patch_body(r.diff(self.config, repository("pke", allow_auto_merge=True))),
+            {"allow_auto_merge": False})
+        self.assertEqual(r.diff(self.config, repository("pke", allow_auto_merge=False)), [])
+        # Ruleset の allowed_merge_methods は allow_auto_merge を含まないため影響を受けない。
+        self.assertEqual(r.merge_methods(r.desired(self.config, repository("pke"))[0]), ["squash"])
+        self.assertEqual(r.merge_methods(r.desired(self.config, repository("summaly"))[0]), ["merge", "squash"])
 
     def test_unknown_security_is_reported(self):
         changes = r.diff(self.config, repository(security_and_analysis=None))
