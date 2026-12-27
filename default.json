@@ -2,7 +2,13 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended", "security:minimumReleaseAgeNpm"],
   "dependencyDashboard": {"enabled": true},
-  "vulnerabilityAlerts": {"minimumReleaseAge": null},
+  "vulnerabilityAlerts": {"minimumReleaseAge": null, "labels": ["security"]},
+  "pinDigests": false,
+  "timezone": "Asia/Tokyo",
+  "assignees": ["Soli0222"],
+  "semanticCommits": "enabled",
+  "prCreation": "immediate",
+  "rebaseWhen": "auto",
   "packageRules": [
     {
       "matchDatasources": ["go"],
