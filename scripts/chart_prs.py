@@ -18,7 +18,7 @@ import urllib.request
 import yaml
 
 from reconcile import ConfigError, GitHub, is_target, load_config, next_link, target_repositories, write_report
-from releases import PILOT, content, gh_json, not_ready
+from releases import content, gh_json, not_ready, select_repositories
 
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 CALL = re.compile(
@@ -348,7 +348,10 @@ def process(github, repository, branch, sha, wanted, app, operation, apply):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("prs", "merge"))
-    parser.add_argument("--scope", choices=("pilot", "all"), default="pilot")
+    parser.add_argument("--scope", choices=("pilot", "all"),
+                        help="target group; defaults to the pilot repository")
+    parser.add_argument("--repository",
+                        help="target this single managed repository instead of a scope group")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args(argv)
     token, app = os.environ.get("GITHUB_TOKEN"), os.environ.get("RELEASE_APP_SLUG")
@@ -356,9 +359,7 @@ def main(argv=None):
         raise ConfigError("GITHUB_TOKEN and RELEASE_APP_SLUG are required")
     os.environ["GH_TOKEN"] = token
     baseline, github = load_config(), GitHub(token)
-    repositories = target_repositories(github, baseline)
-    if args.scope == "pilot":
-        repositories = [repo for repo in repositories if repo["name"] == PILOT]
+    repositories = select_repositories(target_repositories(github, baseline), args.scope, args.repository)
     if not repositories:
         raise ConfigError("no managed repositories found for the selected scope")
     lines = [f"## chart {args.operation} ({'apply' if args.apply else 'dry-run'})"]

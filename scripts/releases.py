@@ -4,6 +4,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -16,6 +17,24 @@ from reconcile import ConfigError, GitHub, ROOT, is_target, load_config, target_
 
 PILOT = "emoji-renderer"
 LEGACY_APP = "pke-renovate"
+REPOSITORY = re.compile(r"[a-zA-Z0-9_.-]+")
+
+
+def select_repositories(repositories, scope, repository):
+    """--repository targets exactly one managed repository; --scope targets a group."""
+    if repository is not None:
+        if scope is not None:
+            raise ConfigError("--repository and --scope cannot be combined")
+        if not REPOSITORY.fullmatch(repository):
+            raise ConfigError(f"invalid repository name: {repository!r}")
+        selected = [repo for repo in repositories if repo["name"] == repository]
+        if len(selected) != 1:
+            raise ConfigError(f"{repository} is not a managed repository")
+        return selected
+    if scope == "all":
+        return list(repositories)
+    # No explicit selection defaults to the pilot repository, as before.
+    return [repo for repo in repositories if repo["name"] == PILOT]
 
 
 def content(github, path, branch):
@@ -85,6 +104,31 @@ def gh_json(*args):
     return json.loads(subprocess.check_output(["gh", *args], text=True))
 
 
+def prs_output(stdout):
+    lines = [line for line in stdout.splitlines() if line.strip()]
+    try:
+        return json.loads(lines[-1]) if lines else {}
+    except json.JSONDecodeError as error:
+        raise ConfigError(f"prs.mjs returned invalid output: {error}") from error
+
+
+def prs_summary(output, apply):
+    """One report line for the prs.mjs JSON result: PRs and chart version bumps."""
+    charts = output.get("charts") or []
+    bump = ", ".join(f"{chart['path']} {chart['from']} -> {chart['to']}" for chart in charts)
+    if apply:
+        numbers = ", ".join(f"#{number}" for number in output.get("pullRequests") or [])
+        summary = f"release PRs {numbers}" if numbers else "no release PR changes"
+        if bump:
+            summary += f"; chart version bump: {bump}"
+    else:
+        count = len(output.get("candidates") or [])
+        summary = f"{count} release PR candidate(s)" if count else "no release PR candidates"
+        if bump:
+            summary += f"; chart version bump planned: {bump}"
+    return summary
+
+
 def merge(repository, branch, app, apply):
     prs = gh_json("pr", "list", "--repo", repository, "--base", branch,
                   "--label", "autorelease: pending", "--state", "open",
@@ -115,7 +159,10 @@ def merge(repository, branch, app, apply):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("prs", "merge"))
-    parser.add_argument("--scope", choices=("pilot", "all"), default="pilot")
+    parser.add_argument("--scope", choices=("pilot", "all"),
+                        help="target group; defaults to the pilot repository")
+    parser.add_argument("--repository",
+                        help="target this single managed repository instead of a scope group")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args(argv)
     token = os.environ.get("GITHUB_TOKEN")
@@ -127,9 +174,7 @@ def main(argv=None):
     os.environ["GH_TOKEN"] = token
     config = load_config()
     github = GitHub(token)
-    repos = target_repositories(github, config)
-    if args.scope == "pilot":
-        repos = [repo for repo in repos if repo["name"] == PILOT]
+    repos = select_repositories(target_repositories(github, config), args.scope, args.repository)
     if not repos:
         raise ConfigError("no managed repositories found for the selected scope")
     lines = [f"## release {args.operation} ({'apply' if args.apply else 'dry-run'})"]
@@ -151,10 +196,16 @@ def main(argv=None):
                 if blockers:
                     raise ConfigError(f"legacy workflows block writes: {', '.join(blockers)}")
             if args.operation == "prs":
-                subprocess.run(["node", str(ROOT / "scripts/release/prs.mjs"),
-                                config["owner"], repo["name"], branch,
-                                "apply" if args.apply else "dry-run"], check=True, cwd=ROOT)
-                result = "release PR processing finished"
+                completed = subprocess.run(["node", str(ROOT / "scripts/release/prs.mjs"),
+                                            config["owner"], repo["name"], branch,
+                                            "apply" if args.apply else "dry-run"],
+                                           cwd=ROOT, text=True, capture_output=True)
+                if completed.returncode != 0:
+                    # Surface the script's own logs before reporting the failure.
+                    sys.stdout.write(completed.stdout)
+                    sys.stderr.write(completed.stderr)
+                    raise subprocess.CalledProcessError(completed.returncode, completed.args)
+                result = prs_summary(prs_output(completed.stdout), args.apply)
             else:
                 result = merge(repository, branch, app, args.apply)
             lines.append(f"- {repository}: {result}")

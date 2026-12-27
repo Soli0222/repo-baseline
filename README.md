@@ -8,7 +8,7 @@
 
 `required_checks` に明記した public リポジトリに `baseline-protect-<branch>` を適用する。チェック名のリストは `main` を対象とし、`branch: master` と `checks` を明記すれば `master` を対象にできる。設定したブランチが実際の既定ブランチと一致しない場合はスキップする。保護対象への変更は PR と GitHub Actions の必須チェックを通す。Ruleset で許可するマージ方式は、そのリポジトリの実効設定（`overrides` を反映した `allow_merge_commit` / `allow_squash_merge` / `allow_rebase_merge`）と一致させる。既定は squash merge のみ。`summaly` は upstream の取り込みで upstream を親に残すため、マージコミットも許可する。承認と最新化は不要、bypass・ブランチ削除・force push は禁止。別名の Ruleset には触れない。
 
-GitHub Actions（App ID 15368）を bypass にする案は、現環境の Ruleset API に HTTP 422 で拒否されたため撤回した。chart の版上げには下記の集中 chart 版上げ PR を使う。保護を弱めたり、App の鍵を各リポジトリに配布したりしない。
+GitHub Actions（App ID 15368）を bypass にする案は、現環境の Ruleset API に HTTP 422 で拒否されたため撤回した。chart の patch 採番は Release PR 内で行う（下記 route B）。保護を弱めたり、App の鍵を各リポジトリに配布したりしない。
 
 `required_checks` を変更する場合は、全 PR で走る一意なチェック名をリポジトリの Actions で確認する。`paths` 付きの workflow や release 用 job を必須にしない。
 
@@ -121,36 +121,39 @@ gh variable set RENOVATE_ENABLED -R Soli0222/repo-baseline --body true
 release App の `RELEASE_CLIENT_ID` / `RELEASE_PRIVATE_KEY` をこのリポジトリだけに登録する。権限は Contents / Issues / Pull requests の write、Checks / Commit statuses の read。App は所有リポジトリ全体にインストールする。
 
 - `release-prs.yaml`: 毎日 04:11 UTC に release PR だけを作成・更新する。release 自体は作らない。`release-please-config.json` のある管理対象を選び、既定ブランチを API から取得する。summaly の `psr` / `psr-node` に対応する。
+- Release PR が chart の `appVersion` を更新するときは、`charts/<name>/Chart.yaml` の `version` を既定ブランチ基準で patch +1 して同じ PR に含める（route B、1 PR 完結）。chart を持たないリポジトリと、設定で `$.version` を既に更新しているリポジトリは対象外。オープン中の Release PR の chart version が期待値からズレていたら（route A 時代の PR や別 PR による chart 更新後）、body が不変でも PR を更新する。shared-workflows の `chart-guard.yaml`（route B）と `publish-chart.yaml`（Case 2）がそのまま通るため、各リポジトリ側の変更は不要。
 - `release-merge.yaml`: 日曜 07:00 JST に週次マージする。release-please のブランチ、`autorelease: pending`、非 draft、新 release App または移行前の `pke-renovate` bot 作成という条件をすべて要求する。複数候補ならエラー。check が1つ以上あり、すべて完了して SUCCESS / NEUTRAL / SKIPPED、merge state が CLEAN の場合だけ、検証した head SHA を指定して squash merge する。
 - GitHub が merge state を計算中（UNKNOWN）のときだけ、読み取りを最大4回、待機時間合計7秒で再試行する。最後に取得したSHAとchecksで判定し、UNKNOWNのままならマージしない。書き込みは再試行しない。
-- 両 workflow は共通 concurrency group を使う。手動実行の既定は `scope=pilot`（emoji-renderer）、`mode=dry-run`。定期実行は `RELEASE_ENABLED=true` のときだけ有効。
+- 両 workflow は共通 concurrency group を使う。手動実行は `scope=pilot`（emoji-renderer）または `scope=all`、あるいは `repository` で管理対象 1 リポジトリ（例: `summaly`）だけを指定できる。`repository` は `scope` と併用不可、未指定や誤った名前はエラー（pilot / all へのフォールバックなし）。既定は `scope=pilot`、`mode=dry-run`。定期実行は `RELEASE_ENABLED=true` のときだけ有効で、常に `scope=all` 相当。
 - apply 時は旧 weekly-release、App 鍵の参照、PR 作成が有効な release-please action、v1 release-pipeline が残る対象への書き込みを拒否する。他の対象は処理を続け、最後にエラーを返す。
 - 各アプリは shared-workflows v2 と GITHUB_TOKEN で release を作成し、同じ run の後続 job で公開する。CLI もタグイベントには依存せず `needs` で公開をつなぐ。
 - 移行時は旧 run の終了を確認してから apply する。全対象での動作確認が済むまで `RELEASE_ENABLED` は未設定または false のままにする。
 
 ```bash
 gh workflow run release-prs.yaml -R Soli0222/repo-baseline -f scope=pilot -f mode=dry-run
+# 1 リポジトリだけを対象にするとき
+gh workflow run release-prs.yaml -R Soli0222/repo-baseline -f repository=summaly -f mode=dry-run
 # pilot の呼び出し側移行後に実行
 gh workflow run release-prs.yaml -R Soli0222/repo-baseline -f scope=pilot -f mode=apply
-gh workflow run release-merge.yaml -R Soli0222/repo-baseline -f scope=pilot -f mode=dry-run
+gh workflow run release-merge.yaml -R Soli0222/repo-baseline -f repository=summaly -f mode=dry-run
 # CI と対象を確認してから
 gh workflow run release-merge.yaml -R Soli0222/repo-baseline -f scope=pilot -f mode=apply
 ```
 
 ローカル検証は Python テストに加えて `npm ci --ignore-scripts && npm test` を実行する。fork プラグインは summaly の既存実装と回帰テストを引き継いでいる。
 
-## chart 版上げ PR の集中管理
+## chart 版上げの緊急リカバリ
 
-`chart-prs.yaml` は既存の release App で chart の patch 版上げ PR を作成・更新し、チェック完了後に squash merge する。公開先は public リポジトリの `oci://ghcr.io/<owner>/charts` に限る。新しい App 権限、PAT、鍵の配布は不要で、Ruleset の bypass は使わない。
+`chart-prs.yaml` は既存の release App で chart の patch 版上げ PR を作成・更新し、チェック完了後に squash merge する。通常のリリースでは Release PR が `appVersion` と `version` を同時に採番する（route B）ため、定期実行は廃止した。この workflow は route B の適用漏れや失敗を個別に回収する緊急用手動実行専用。公開先は public リポジトリの `oci://ghcr.io/<owner>/charts` に限る。新しい App 権限、PAT、鍵の配布は不要で、Ruleset の bypass は使わない。
 
-- 毎時 23 / 53 分に `RELEASE_ENABLED=true` のときだけ全管理対象を処理する。手動実行は `scope=pilot`（emoji-renderer）、`mode=dry-run` が既定。既定ブランチの main / master は各対象の API 応答から取得する。
+- `workflow_dispatch` のみ。`scope=pilot`（emoji-renderer）/ `scope=all`、または `repository` で管理対象 1 リポジトリだけを指定できる（併用不可、既定は `scope=pilot`、`mode=dry-run`）。既定ブランチの main / master は各対象の API 応答から取得する。
 - 対象は owner / topic / archived / public を再確認し、すべての公開用 reusable workflow 呼び出しに `chart-bump-via-pr: true` が明記されたリポジトリだけに絞る。未移行の呼び出し元には書き込まない。複数の chart を1リポジトリから公開する構成や、動的な chart パスは対象外。
 - `chart-release` は既定ブランチへの `charts/**`、`<chart-dir>/**` または `<chart-dir>/Chart.yaml` の push で動く必要がある。`paths-ignore` / `branches-ignore` を使う構成は対象外。App が作った PR では通常の CI が走り、マージ後の push で既存の chart 公開が動く。
 - Git と OCI を Helm package 後の内容で比較する。公開済み版との差が root Chart.yaml の appVersion だけなら、Chart.yaml の version だけを patch で1つ上げる。Git の版が未公開なら PR は不要で、既存の publish workflow に任せる。OCI の版が先行している場合や、同じ版で chart の内容も変わっている場合はエラーにする。image の存在確認と publish は引き続き各アプリの publish workflow が行う。
 - PR ブランチは `chart-version--branches--<default-branch>`。作成者が release App の bot で、同じリポジトリ内の非 draft PR、差分が Chart.yaml の patch 版上げだけ、という条件を毎回確認する。手動編集や他のファイル変更があれば触らない。
 - 新しい appVersion が来たら同じ PR を更新する。新しい既定ブランチと古い PR head を親にした commit を作るため force push は不要。既定ブランチには直接 push しない。PR 作成前に処理が中断しても、App 所有・version 変更だけの孤立ブランチなら再開できる。閉じた PR のブランチが残っている場合は自動再作成せずエラーにする。
 - check が1つ以上あり、すべて完了して SUCCESS / NEUTRAL / SKIPPED、merge state が CLEAN の場合だけ、確認済みの head SHA を指定してマージする。チェック待ちなら次回実行まで保留する。PR 更新後の古い head や、検証中に既定ブランチが動いた場合はマージしない。
-- chart の集中処理内だけで排他する。週次 release merge と concurrency group を分け、chart の定期実行が週次 release の pending run を置き換えないようにする。
+- chart の集中処理内だけで排他する。週次 release merge とは concurrency group を分けている。
 
 ### 導入順と停止位置
 
