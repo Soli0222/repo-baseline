@@ -1,0 +1,30 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "packageRules": [
+    {
+      "description": "Track the latest stable Node.js release, including new majors before LTS.",
+      "matchPackageNames": ["node", "@types/node"],
+      "versioning": "npm",
+      "separateMajorMinor": false,
+      "automerge": true,
+      "semanticCommitType": "fix"
+    },
+    {
+      "description": "Do not delay runtime security updates; keep npm package cooldowns.",
+      "matchPackageNames": ["node"],
+      "groupName": "Node.js",
+      "prPriority": 10,
+      "prConcurrentLimit": 0,
+      "branchConcurrentLimit": 0,
+      "prHourlyLimit": 0,
+      "minimumReleaseAge": "0 days",
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "Separate the Docker variant from the stable Node.js version.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["node"],
+      "versionCompatibility": "^(?<version>[^-]+)(?<compatibility>-.*)?$"
+    }
+  ]
+}

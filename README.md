@@ -114,7 +114,9 @@ gh variable set RENOVATE_ENABLED -R Soli0222/repo-baseline --body true
 
 旧 workflow の削除前に始まった run は、削除をマージしても止まらない。切り替え時は既存 run の終了を待つか、明示的にキャンセルしてから apply する。
 
-共通の Renovate preset は `default.json`。`"extends": ["github>Soli0222/repo-baseline"]` で recommended 設定、Dependency Dashboard、脆弱性アラート PR への `security` ラベル、共通運用設定（`pinDigests`・`timezone`・`assignees`・`semanticCommits`・`prCreation`・`rebaseWhen`）、npm・Go モジュール・GitHub Actions・Docker の3日待機を取り込める。automerge も preset で一元管理し、非 major 更新は platform automerge（GitHub の auto-merge）で必須チェック通過後にマージし、major 更新は `automerge: false` + `major-update` ラベルで手動レビュー対象にする。npm は Renovate の `security:minimumReleaseAgeNpm` を使う。Docker は公開日時が取得できる更新のみ待機し、GitHub の脆弱性アラートに対する修正 PR は待機対象外。この preset を継承しない既存リポジトリの設定は変更しない。
+共通の Renovate preset は `default.json`。`"extends": ["github>Soli0222/repo-baseline"]` で recommended 設定、脆弱性アラート PR への `security` ラベル、共通運用設定（`timezone`・`semanticCommits`・`rangeStrategy: bump`・PR 上限 20/10）、npm・Go モジュール・GitHub Actions・Docker の3日待機、GitHub Actions・Go モジュール・npm・Docker のコミットメッセージ形式を取り込める。automerge も preset で一元管理し、非 major 更新は platform automerge（GitHub の auto-merge）で必須チェック通過後にマージし、major 更新は `automerge: false` + `major-update` ラベルで手動レビュー対象にする。npm は Renovate の `security:minimumReleaseAgeNpm` を使う。Docker は公開日時が取得できる更新のみ待機し、GitHub の脆弱性アラートに対する修正 PR は待機対象外。この preset を継承しない既存リポジトリの設定は変更しない。
+
+用途別の追加 preset も同じリポジトリで配る。`github>Soli0222/repo-baseline:chart-app`（Helm chart の image tag 追従・`bumpVersions` による chart version の patch 採番・経路 B の automerge と chart major の手動レビュー）、`github>Soli0222/repo-baseline:node-track`（Node.js の latest stable 追従とセキュリティ更新の即時化、Docker variant の分離）、`github>Soli0222/repo-baseline:go-toolchain`（go.mod の go directive の検出と go・toolchain・golang image の 1 PR グループ化）を、必要に応じて `extends` に加える。
 
 ## release の集中管理
 

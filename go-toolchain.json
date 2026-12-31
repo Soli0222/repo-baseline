@@ -1,0 +1,22 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "customManagers": [
+    {
+      "description": "go.mod の go directive を golang-version として拾う",
+      "customType": "regex",
+      "managerFilePatterns": ["/go\\.mod$/"],
+      "matchStrings": ["go (?<currentValue>\\d+\\.\\d+\\.\\d+)\\n"],
+      "depNameTemplate": "golang",
+      "datasourceTemplate": "golang-version"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "go.mod の go/toolchain directive と Dockerfile の golang image を 1 PR で上げる。golang image は GOTOOLCHAIN=local なので別々に上がると docker build が落ちる",
+      "matchDepNames": ["go", "toolchain", "golang"],
+      "groupName": "golang version",
+      "commitMessageTopic": "Go version",
+      "semanticCommitType": "fix"
+    }
+  ]
+}
