@@ -37,14 +37,14 @@ class RenovateTests(unittest.TestCase):
             self.assertNotIn(key, config)
         self.assertNotIn("minimumReleaseAge", config["vulnerabilityAlerts"])
 
-    def test_default_preset_automerges_non_major_and_holds_major_for_review(self):
+    def test_default_preset_automerges_all_updates_and_labels_major(self):
         config = json.loads((ROOT / "default.json").read_text())
         self.assertIs(config["automerge"], True)
-        # major は手動レビュー: packageRules の先頭で automerge を無効化しラベルを付ける。
+        # major も automerge を継承する: 先頭ルールはラベル付与のみで無効化しない。
         # 以降の cooldown・メッセージルールが automerge を上書きしないことも確認する。
         major = config["packageRules"][0]
         self.assertEqual(major["matchUpdateTypes"], ["major"])
-        self.assertIs(major["automerge"], False)
+        self.assertNotIn("automerge", major)
         self.assertEqual(major["addLabels"], ["major-update"])
         for rule in config["packageRules"][1:]:
             self.assertNotIn("automerge", rule)
