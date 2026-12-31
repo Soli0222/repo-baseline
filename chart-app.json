@@ -1,0 +1,41 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "helm-values": {"enabled": false},
+  "customManagers": [
+    {
+      "description": "chart の values.yaml で参照する image の repository と tag を拾う",
+      "customType": "regex",
+      "managerFilePatterns": ["/^charts/.+/values\\.yaml$/"],
+      "matchStrings": ["repository:\\s*(?<depName>[^\\s]+)\\s+tag:\\s*[\"'](?<currentValue>[^\"']+)[\"']"],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    }
+  ],
+  "bumpVersions": [
+    {
+      "filePatterns": ["{{packageFileDir}}/Chart.yaml"],
+      "matchStrings": ["(?:^|\\n)version:\\s*(?<version>[^\\s]+)"],
+      "bumpType": "patch"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "chart が参照する image の追従。chart-guard が経路 B を強制する",
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["charts/**"],
+      "commitMessageTopic": "Chart image {{depName}}",
+      "semanticCommitType": "chore",
+      "semanticCommitScope": "chart",
+      "addLabels": ["chart"],
+      "automerge": true,
+      "platformAutomerge": false
+    },
+    {
+      "description": "chart image の major は経路 B の automerge を打ち消して手動レビューにする",
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["charts/**"],
+      "matchUpdateTypes": ["major"],
+      "automerge": false
+    }
+  ]
+}

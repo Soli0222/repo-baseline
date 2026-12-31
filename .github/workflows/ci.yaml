@@ -34,7 +34,7 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - run: npx --yes --package renovate@45 -- renovate-config-validator --strict renovate-global.json default.json
+      - run: npx --yes --package renovate@45 -- renovate-config-validator --strict renovate-global.json default.json chart-app.json node-track.json go-toolchain.json
   release-tools:
     runs-on: ubuntu-latest
     timeout-minutes: 5
