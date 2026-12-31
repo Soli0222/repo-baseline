@@ -10,9 +10,8 @@
   "vulnerabilityAlerts": {"labels": ["security"]},
   "packageRules": [
     {
-      "description": "Major updates are reviewed manually",
+      "description": "Label major updates while inheriting automerge",
       "matchUpdateTypes": ["major"],
-      "automerge": false,
       "addLabels": ["major-update"]
     },
     {
